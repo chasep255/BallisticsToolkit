@@ -274,17 +274,17 @@
         <!-- ================================================================ -->
         <div class="content-section" id="overview">
             <h2>How a trajectory is computed</h2>
-            <p>A flying bullet is pushed by three things: <strong>gravity</strong> pulling it down, <strong>aerodynamic drag</strong> opposing its motion through the air, and, because it is spinning, small <strong>gyroscopic effects</strong> sideways and vertically. The engine sums these into an acceleration and steps the bullet forward through time. The bullet's state is its position \(\mathbf{x}\) and velocity \(\mathbf{v}\):</p>
-            \[ \frac{d\mathbf{x}}{dt} = \mathbf{v}, \qquad \frac{d\mathbf{v}}{dt} = \mathbf{a} = \mathbf{a}_{\text{drag}} + \mathbf{g} + \mathbf{a}_{\text{spin}}, \qquad \mathbf{g} = (0,\,-9.80665,\,0)\ \tfrac{\text{m}}{\text{s}^2} \]
+            <p>The engine integrates <strong>gravity</strong> pulling downward and <strong>aerodynamic drag</strong> opposing motion through the air. It applies empirical spin corrections separately: a crosswind-jump velocity kick before each RK2 step and a spin-drift position increment afterward. Within the RK2 step, before that position correction, the evolution is:</p>
+            \[ \frac{d\mathbf{x}}{dt} = \mathbf{v}, \qquad \frac{d\mathbf{v}}{dt} = \mathbf{a}_{\text{drag}} + \mathbf{g}, \qquad \mathbf{g} = (0,\,-9.80665,\,0)\ \tfrac{\text{m}}{\text{s}^2} \]
 
             <figure class="diagram">
                 <img src="images/bullet-forces.png" alt="A bullet's trajectory arcing from a prone shooter at the muzzle to a distant target, with velocity, drag and gravity vectors drawn at the apex">
                 <figcaption>Forces on the bullet in flight. Drag always opposes motion <em>through the air</em>; gravity is constant; the spin effects (not shown) act sideways and vertically. Coordinate system: <strong>x</strong> = crossrange (right +), <strong>y</strong> = vertical (up +), downrange is <strong>&minus;z</strong>.</figcaption>
             </figure>
 
-            <p>This is a <strong>3-DOF</strong> translational model: position and velocity are integrated, the bullet's orientation is not. Spin drift enters as an extra acceleration each step; crosswind jump enters as a vertical velocity kick when crosswind changes. Both apply only when spin effects are enabled (see Spin corrections). That is what "modified" point-mass means.</p>
+            <p>This is a <strong>3-DOF</strong> translational model: position and velocity are integrated, the bullet's orientation is not. Spin drift changes position directly each step; crosswind jump changes vertical velocity when crosswind changes. Both apply only when spin effects are enabled (see Spin corrections). These empirical additions are why this site calls its model "modified" point-mass.</p>
 
-            <div class="takeaway">Following the curve step by step is more flexible than any single drop-and-drift formula: drag and wind enter through acceleration each RK2 step; spin drift the same way; crosswind jump as a velocity kick when crosswind changes.</div>
+            <div class="takeaway">Gravity and air-relative drag advance the RK2 trajectory. Spin drift adds a position correction, while crosswind jump adds a velocity kick when crosswind changes.</div>
         </div>
 
         <!-- ================================================================ -->
@@ -388,7 +388,8 @@
             \[ \text{SD}(t) = 1.25\,(S_g + 1.2)\;t^{1.83}\quad[\text{inches}] \]
             <p>The engine applies the change in this fitted displacement after each RK2 step:</p>
             \[ \Delta\mathbf{x}_{\text{spin}} = \widehat{\mathbf{r}}\,[\text{SD}(t+\Delta t)-\text{SD}(t)]\cdot\text{hand} \]
-            <p>Here \(\widehat{\mathbf{r}}\) is horizontal right relative to the shot direction and \(\text{hand}=+1\) for right-hand twist or \(-1\) for left-hand twist. Treating the fit as a direct position correction keeps its accumulated displacement equal to Litz's closed form; it does not create an artificial sideways air-relative velocity that the drag calculation would then attenuate.</p>
+            <p>Here \(\widehat{\mathbf{r}}\) is horizontal right relative to the stored velocity at the start of the step and \(\text{hand}=+1\) for right-hand twist or \(-1\) for left-hand twist. The displacement is converted from inches to meters before being added. When the horizontal heading stays fixed, these increments sum to the closed form; if the heading changes, each increment follows that step's right direction.</p>
+            <p><strong>Model limitation:</strong> this correction changes stored position without adding a corresponding velocity component. Stored velocity therefore is not exactly the time derivative of the corrected path. Velocity-based outputs omit that empirical drift component; matching the displacement formula does not make this a full aerodynamic model.</p>
 
             <h3>Crosswind aerodynamic jump</h3>
             <p>A horizontal crosswind shifts the shot <em>vertically</em>, the <strong>crosswind jump</strong>, through the same gyroscopic response. The wind pushes on the bullet's <strong>center of pressure</strong>, which sits ahead of its <strong>center of mass</strong>, and that yaws the nose to the side. But a gyroscope answers a sideways push a quarter-turn away, so most of that yaw is turned into the vertical: the shot lands high or low even though the wind is purely horizontal. This is not the same as wind drift. Drift builds up over the whole flight, while the jump is a single angular kick, delivered as the bullet first meets the wind (at the muzzle for a steady crosswind). Apply a crosswind in the demo below to see it.</p>
@@ -440,7 +441,7 @@
         <!-- ================================================================ -->
         <div class="content-section" id="simplex">
             <h2>Smooth noise: the building block</h2>
-            <p>The wind field and mirage both use <strong>simplex noise</strong> (Ken Perlin's gradient noise), but separate instances: each wind layer curls its own potential \(\psi\), while mirage shaders warp the scope with their own samples (Steel mirage does not read the curl field at all). Unlike a table of independent random numbers, simplex noise is continuous: nearby points return nearby values, with no grid and no sudden jumps, and it is cheap to evaluate and to differentiate.</p>
+            <p>The wind field and mirage both use <strong>simplex noise</strong> (Ken Perlin's gradient noise), but separate instances: each wind layer curls its own potential \(\psi\), while mirage shaders warp the scope with their own noise samples. Steel mirage samples the post-processed wind field at seven points to drive its separate distortion pattern. Unlike a table of independent random numbers, simplex noise is continuous: nearby points return nearby values without sudden jumps, and it is cheap to evaluate and to differentiate.</p>
             <p>It works by pinning a random direction (a <em>gradient</em>) at each point of a coarse lattice and smoothly blending their pull: the value climbs toward some neighbors and dips toward others, giving the rolling hills and valleys below. It also varies on a single scale, changing gradually from place to place with no fine jitter, which is what lets it read as a coherent gust pattern rather than random static. One smooth number comes out at every point, and the wind field calls that number the <strong>potential</strong> \(\psi\). The simulators sample it in three or four dimensions (downrange, crossrange, and time for wind; F-Class mirage adds another spatial axis), so the pattern evolves smoothly rather than flickering frame to frame.</p>
 
             <figure class="diagram">
@@ -459,11 +460,11 @@
             <h3>From \(\psi\) to wind</h3>
             <p>Simplex noise gives a smooth height \(\psi\) over the range. Horizontal wind is the curl of \(\psi\) in the downrange/crossrange plane:</p>
             \[ \mathbf{w}_{\text{raw}} = \left(\frac{\partial\psi}{\partial y},\,-\frac{\partial\psi}{\partial x}\right) \]
-            <p>Wind follows the contour lines of \(\psi\), circling its highs and lows rather than running up or down the noise surface. The field is non-diverging: because \(\mathbf{w}_{\text{raw}}\) is a curl, \(\nabla\cdot\mathbf{w}_{\text{raw}} = 0\), so streamlines form closed loops instead of starting or stopping in place. Speed is greatest where \(\psi\) changes fastest.</p>
+            <p>The ideal raw field follows the contour lines of \(\psi\), and its divergence is zero: \(\nabla\cdot\mathbf{w}_{\text{raw}} = 0\). This expresses local conservation of flow, not a requirement that every streamline close into a loop. Some contours circle highs and lows; others extend beyond the viewed region. Speed is greatest where \(\psi\) changes fastest. The code approximates the derivatives with finite differences.</p>
 
             <figure class="diagram">
                 <img src="images/curl-noise-field.svg" alt="A curl-noise wind field built from the engine's simplex noise: streamlines forming closed-loop eddies, colored from blue (slow) to red (fast), the flow circling each eddy and crowding fastest where the loops bunch">
-                <figcaption>The <em>raw</em> curl of one layer of simplex noise (blue = slow, red = fast). At this stage the flow forms closed loops. The field the bullet actually flies through is reshaped by the steps below.</figcaption>
+                <figcaption>The <em>raw</em> curl of one layer of simplex noise (blue = slow, red = fast), illustrating eddies around the noise's highs and lows. Closed loops are possible, but are not guaranteed by zero divergence. The field the bullet actually flies through is reshaped by the steps below.</figcaption>
             </figure>
 
             <h3>Post-processing: from curl to the wind you feel</h3>
@@ -488,9 +489,9 @@
                 <tr><td>Gust</td><td>3&nbsp;mph</td><td>1000 × 1000 yd</td><td>1 min</td><td>0.75</td><td>1.0× strength</td><td>Gusts &amp; switches</td></tr>
                 <tr><td>Turbulence</td><td>1&nbsp;mph</td><td>100 × 100 yd</td><td>0.5 min</td><td>1.0</td><td>off</td><td>Fine jitter</td></tr>
             </table>
-            <p>On top of that, the whole pattern <strong>advects</strong>: the whole pattern slides downrange as one instead of just churning in place, carried by the mean wind. This loosely follows <strong>Taylor's frozen-turbulence hypothesis</strong>, the idea that over short times the eddies are swept past mostly intact by the mean flow rather than reshaping where they sit. Each frame the generator estimates that mean wind by averaging the composite field at several random points across the range (a rough proxy for the prevailing flow), smooths it with an exponential moving average, scales it by the <strong>advection multiplier</strong> \(m\), and integrates it into a global offset \(\mathbf{o}\) that is subtracted from the sampling coordinates when the curl is evaluated. Eddies therefore travel downrange with the prevailing flow rather than merely morphing in place.</p>
+            <p>On top of that, the whole pattern <strong>advects</strong>: it slides horizontally with the sampled mean wind, including both crossrange and along-range motion. This loosely follows <strong>Taylor's frozen-turbulence hypothesis</strong>, the idea that over short times the eddies are swept past mostly intact by the mean flow rather than reshaping where they sit. Each frame the generator estimates that mean wind by averaging the composite field at several random points across the range (a rough proxy for the prevailing flow), scales it by the <strong>advection multiplier</strong> \(m\), smooths it with an exponential moving average, and integrates it into a global offset \(\mathbf{o}\) that is subtracted from the sampling coordinates when the curl is evaluated.</p>
             \[ \mathbf{U} \leftarrow (1-\alpha)\,\mathbf{U} + \alpha\,m\,\langle\mathbf{w}\rangle, \qquad \mathbf{o} \mathrel{+}= \mathbf{U}\,\Delta t \]
-            <p>The advection multiplier \(m\) is greater than 1, with a rough physical rationale: wind generally increases with height, and a turbulent eddy is a tall structure, so it may be carried partly by the faster wind above the deck and drift downrange somewhat faster than the wind sampled near the ground. The preset values are tuned by hand so the streaming reads clearly; treat the multiplier as a tuning knob with a plausible physical rationale, not a measured quantity.</p>
+            <p>The nonzero built-in wind presets use an advection multiplier \(m\) greater than 1. A rough physical rationale is that wind can increase with height, so an eddy may be carried partly by faster air above the deck. The preset values are tuned by hand so the streaming reads clearly; treat the multiplier as a tuning knob, not a measured quantity or a requirement of the model.</p>
 
             <p>Why not simulate the air for real? True computational fluid dynamics would solve the Navier&ndash;Stokes equations on a fine grid, far too expensive to run live in a browser. It would not buy much realism here anyway: a real solve still needs boundary conditions and gusty inflow that are effectively unknown, so the important randomness has to be invented either way. Curl noise plus the shaping pipeline above gives coherent, plausible, cheap eddies directly.</p>
         </div>
@@ -581,7 +582,7 @@
                     <text x="234" y="288" text-anchor="middle" font-family="'Segoe UI',sans-serif" font-size="12" fill="#7a8691">plate, edge-on</text>
                     <path d="M262,140 Q234,98 202,126" fill="none" stroke="#2e8b57" stroke-width="2.4"/>
                     <polygon points="202,126 207,115 213,122" fill="#2e8b57"/>
-                    <text x="262" y="114" font-family="'Segoe UI',sans-serif" font-size="13" fill="#2e8b57">d&#969;/dt = I&#8315;&#185;(r &#215; J)  (twist)</text>
+                    <text x="262" y="114" font-family="'Segoe UI',sans-serif" font-size="13" fill="#2e8b57">&#916;&#969; = I&#8315;&#185;(r &#215; J)  (twist)</text>
                     <text x="300" y="146" text-anchor="middle" font-family="'Segoe UI',sans-serif" font-size="12" fill="#7a8691">contact point</text>
                     <line x1="366" y1="158" x2="258" y2="158" stroke="#c0392b" stroke-width="3"/>
                     <polygon points="247,158 259,152 259,164" fill="#c0392b"/>
@@ -596,10 +597,11 @@
                     <text x="234" y="212" text-anchor="middle" font-family="'Segoe UI',sans-serif" font-size="12" fill="#2c3e50">center of mass</text>
                     <text x="178" y="230" text-anchor="middle" font-family="'Segoe UI',sans-serif" font-size="13" fill="#2c6fb3">&#916;v = J / m  (swing)</text>
                 </svg>
-                <figcaption>A plate struck above its center of mass, seen edge-on. The bullet's impulse \(\mathbf{J}\) at the contact point splits into a linear swing of the whole plate (\(\Delta\mathbf{v} = \mathbf{J}/m\)) and a rotation about the center of mass (\(\dot{\boldsymbol\omega} = I^{-1}\,\mathbf{r}\times\mathbf{J}\)); the lever arm \(\mathbf{r}\) sets how much of each.</figcaption>
+                <figcaption>A plate struck above its center of mass, seen edge-on. The impulse \(\mathbf{J}\) changes the plate's linear velocity by \(\Delta\mathbf{v} = \mathbf{J}/m\) and its angular velocity by \(\Delta\boldsymbol\omega = I^{-1}(\mathbf{r}\times\mathbf{J})\). The lever arm \(\mathbf{r}\) determines the angular impulse.</figcaption>
             </figure>
             <p>The bullet delivers its momentum \(\mathbf{p} = m_b\mathbf{v}\), scaled by how squarely it struck, \(\cos^2\theta\) of the angle to the face, with a 0.1 floor so even a grazing hit nudges the plate. That impulse \(\mathbf{J}\) is applied at the contact point, and because the contact is usually off the center of mass it does two things at once, a push and a twist:</p>
-            \[ \Delta\mathbf{v} = \frac{\mathbf{J}}{m}, \qquad \boldsymbol\tau = \mathbf{r}\times\mathbf{J}, \qquad \dot{\boldsymbol\omega} = I^{-1}\boldsymbol\tau \]
+            \[ \Delta\mathbf{v} = \frac{\mathbf{J}}{m}, \qquad \Delta\mathbf{L} = \mathbf{r}\times\mathbf{J}, \qquad \Delta\boldsymbol\omega = I^{-1}\Delta\mathbf{L} \]
+            <p>Here \(\Delta\mathbf{L}\) is angular impulse, a change in angular momentum. All vectors and the inertia tensor must be expressed in the same coordinate frame.</p>
             <p>The push is shared by the whole plate; the twist depends on the lever arm \(\mathbf{r}\) from the center of mass to the contact, so a center hit mostly swings the plate while an edge hit sets it spinning. Those three inertia numbers only stay simple in the plate's own frame, so the lever arm and impulse are first rotated into that frame, each axis is divided by its inertia number, and the result is rotated back out, rather than tracking how the inertia looks from the outside as the plate tumbles.</p>
 
             <h3>Hanging on chains</h3>
@@ -616,7 +618,7 @@
         <!-- ================================================================ -->
         <div class="content-section" id="montecarlo">
             <h2>Simulating groups and scores</h2>
-            <p>A single trajectory shows where one perfect shot lands. Real shots aren't perfect: muzzle velocity, the bullet's ballistic coefficient, the wind, and the rifle's own accuracy all vary from shot to shot, so a group scatters. The Hit Simulator and Target Simulator measure that scatter by firing the same shot many times, drawing those inputs at random for each, a <strong>Monte Carlo</strong> simulation. Every shot flies a full trajectory through the same engine, so each error ends up where the physics puts it: velocity and BC spread show up mostly as vertical dispersion (a slower or higher-drag round drops more), while the shot-to-shot wind drives the horizontal spread. The more shots, the closer the measured spread gets to the truth.</p>
+            <p>A single trajectory shows where one modeled shot lands. The Hit Simulator and Target Simulator explore scatter by repeating it with randomized muzzle velocity, ballistic coefficient, wind, and rifle dispersion: a <strong>Monte Carlo</strong> simulation. Every shot flies through the same engine. More samples reduce sampling uncertainty and reveal the distribution predicted by the model; they do not remove errors in its assumptions or inputs, or establish agreement with real-world groups.</p>
 
             <h3>What each shot draws</h3>
             <p>Five independent error sources are sampled per shot:</p>
@@ -633,7 +635,7 @@
 
             <h3>What the two apps measure</h3>
             <ul class="tech-list">
-                <li class="tech-item"><strong>Hit Simulator</strong> fires at a circular or rectangular target you size, builds the group's centroid (the mean impact) and each shot's distance from it, and reports <em>dispersion</em>: hit probability (the fraction landing inside the shape), horizontal and vertical spread, mean radius and its standard deviation, CEP (the median distance from center, the circle holding half the shots), and extreme spread (the largest distance between any two shots, the classic group measurement; approximated by the bounding-box diagonal for very large runs).</li>
+                <li class="tech-item"><strong>Hit Simulator</strong> fires at a circular or rectangular target you size, builds the group's centroid (the mean impact) and each shot's distance from it, and reports <em>dispersion</em>: hit probability (the fraction landing inside the shape), horizontal and vertical spread, mean radius and its standard deviation, CEP (the middle sorted radius from the centroid, using the upper middle value for an even shot count), and extreme spread (the largest distance between any two shots, computed by comparing pairs of convex-hull points at every shot count).</li>
                 <li class="tech-item"><strong>Target Simulator</strong> fires at competition targets, scoring every shot by ring, and runs many complete matches to report <em>match-level</em> statistics: average score and X-count, their spread and percentiles.</li>
             </ul>
         </div>
@@ -647,7 +649,7 @@
             <p>Several times a second the AI samples the wind field directly at five stations spread down its lane, and combines them into a single crosswind estimate. It does not look at the on-screen flags; it reads the underlying wind, which stands in for the information a human pulls off the flags. Two things make that estimate human rather than perfect. <strong>The read lags:</strong> it is an exponential moving average of those samples, not their instantaneous value, so in a switching wind it <em>trails</em> the truth, a real, time-varying error; a short time constant (Hard) tracks switches quickly while a long one (Easy) stays stale and reacts late. And <strong>where the wind matters is weighted:</strong> a skilled reader knows the near wind deflects the bullet for the rest of its flight, so it weights the closer stations more heavily by the time of flight still remaining, while a poor reader takes a flat average across the stations and misjudges which part of the range counts.</p>
 
             <h3>From wind to a hold</h3>
-            <p>The AI calibrates the rifle's sensitivity once, in MOA of drift (and vertical crosswind jump, when spin effects are on) per mph of crosswind, then turns its wind estimate into an aim point. On top of the raw read sit two error sources applied per shot. <strong>Read jitter</strong> is a Gaussian error expressed as a <em>percent</em> of the actual wind, so misjudging a strong wind costs far more than the same percentage on a light breeze, exactly as it does for a person. <strong>A blown read</strong> is an occasional larger error, the shooter catching a switch the wrong way and dropping a point: it happens with a small per-shot probability and adds a second, bigger jolt to the estimate.</p>
+            <p>The AI calibrates the rifle's sensitivity once, in MOA of drift (and vertical crosswind jump, when spin effects are on) per mph of crosswind, then turns its wind estimate into an aim point. Two per-shot error sources multiply its <strong>lagged wind estimate</strong>, not the instantaneous actual wind. <strong>Read jitter</strong> is a Gaussian percentage error. <strong>A blown read</strong> adds a larger Gaussian percentage error with a small per-shot probability. A larger lagged estimate therefore produces a larger absolute error; an estimate of zero produces no error from either multiplier.</p>
 
             <h3>Chasing the spotter</h3>
             <p>The most human part is what the AI does <em>after</em> each shot. It is told where its round landed (the impact offset from center, in MOA) and folds a fraction of that miss into a running correction it carries to the next shot, the way you correct off your spotter. Writing \(c\) for that correction, \(g\) for the chase gain and \(\lambda\) for how much of it carries over, each impact \(m\) updates it as</p>
