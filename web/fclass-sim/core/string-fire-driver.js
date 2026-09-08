@@ -90,7 +90,7 @@ export class StringFireMatchDriver extends MatchDriver
 
   canFire()
   {
-    return this.phase !== 'ended';
+    return this.phase !== 'ended' && this.timeRemaining > 0 && this.firedPhase === null;
   }
 
   onShotFired(now)
@@ -139,8 +139,8 @@ export class StringFireMatchDriver extends MatchDriver
       this.phase = 'record';
     }
 
-    // End the match when the record-shot count is reached.
-    if (isRecord && this.recordShotsFired >= this.maxRecordShots)
+    // A timeout waits for the shot in flight to be logged before completing.
+    if ((isRecord && this.recordShotsFired >= this.maxRecordShots) || this.timeRemaining <= 0)
     {
       this.endMatch();
     }
@@ -163,9 +163,17 @@ export class StringFireMatchDriver extends MatchDriver
       return;
     }
 
+    // The target stays raised during bullet flight. Do not offer the next
+    // match until that shot has scored, or advance() would erase its phase
+    // and put the impact into the next match's scorecard section.
+    this.isTimerRunning = false;
+    if (this.firedPhase !== null)
+    {
+      return;
+    }
+
     console.log(`${LOG_PREFIX} Match ${this.matchIndex} ended (${this.recordShotsFired} record, ${this.sightersFired} sighters)`);
     this.phase = 'ended';
-    this.isTimerRunning = false;
 
     if (this.isComplete())
     {

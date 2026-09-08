@@ -2632,8 +2632,10 @@ class FClassSimulator
       return;
     }
 
-    // Trigger-pull bookkeeping (e.g. stop the pair-fire turn clock)
-    this.driver.onShotFired(ResourceManager.time.getElapsedTime());
+    // Keep the trigger time, but only latch a shot after the solver succeeds.
+    // A missing trajectory must not leave the driver waiting for an impact
+    // callback that will never arrive.
+    const firedAt = ResourceManager.time.getElapsedTime();
 
     const isAI = aimOverride !== null && aimOverride.isAI === true;
 
@@ -2646,10 +2648,14 @@ class FClassSimulator
         dial: { h: 0, v: 0 }
       };
 
+      if (!this.ballistics.fireShot(aimOverride))
+      {
+        this.pendingShotDiag = null;
+        return;
+      }
+      this.driver.onShotFired(firedAt);
       // Flag so onShotComplete feeds this impact back to the AI for chasing.
       this.aiShotPending = true;
-
-      this.ballistics.fireShot(aimOverride);
       this.ballistics.startBulletAnimation();
       return;
     }
@@ -2670,7 +2676,12 @@ class FClassSimulator
     this.ballistics.setRifleScopeAim(aim.yaw, aim.pitch);
 
     // Fire shot through ballistics system (handles audio internally)
-    this.ballistics.fireShot();
+    if (!this.ballistics.fireShot())
+    {
+      this.pendingShotDiag = null;
+      return;
+    }
+    this.driver.onShotFired(firedAt);
 
     // Start bullet animation
     this.ballistics.startBulletAnimation();

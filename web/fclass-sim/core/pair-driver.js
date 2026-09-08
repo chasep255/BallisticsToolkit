@@ -48,6 +48,7 @@ export class PairFireDriver extends MatchDriver
     this.turnRemaining = this.turnSeconds;
     this.turnStartTime = null;
     this.turnTimerRunning = false;
+    this.firedShot = null; // shooter and sighter status latched at trigger pull
 
     // A shot has been scored but the turn has not yet switched. The switch is
     // deferred until the target is back up (so the shooter sees their impact);
@@ -141,18 +142,25 @@ export class PairFireDriver extends MatchDriver
   {
     // No firing while a turn switch is pending (waiting for the target to come
     // back up and the active shooter to change).
-    return !this.complete && !this.turnAdvancePending;
+    return !this.complete && !this.turnAdvancePending && this.firedShot === null;
   }
 
   onShotFired(now)
   {
     // Stop the turn clock at trigger pull; it restarts when the target is ready again.
     this.turnTimerRunning = false;
+    const player = this.players[this.active];
+    this.firedShot = {
+      playerId: this.active,
+      isSighter: !this.suddenDeath && player.phase === 'sighters' && player.sightersFired < this.sighterCap
+    };
   }
 
   onShotScored(shotData, now)
   {
-    this.logShot(this.active, shotData);
+    const firedShot = this.firedShot;
+    this.firedShot = null;
+    this.logShot(firedShot?.playerId ?? this.active, shotData, firedShot?.isSighter);
     this.afterShot(now);
   }
 
@@ -178,11 +186,10 @@ export class PairFireDriver extends MatchDriver
   }
 
   /**
-   * Append a shot to the log, classified by the player's current phase. A
-   * timeout zero is logged the same way: a zeroed sighter if the player is still
-   * in the sighter phase, otherwise a zero record shot.
+   * Classify a fired shot at trigger pull so Go For Record during flight only
+   * affects future shots. Timeouts use the player's phase when time expires.
    */
-  logShot(playerId, shotData)
+  logShot(playerId, shotData, firedAsSighter)
   {
     const player = this.players[playerId];
     let isSighter = false;
@@ -192,7 +199,7 @@ export class PairFireDriver extends MatchDriver
     {
       suddenDeath = true;
     }
-    else if (player.phase === 'sighters' && player.sightersFired < this.sighterCap)
+    else if (firedAsSighter ?? (player.phase === 'sighters' && player.sightersFired < this.sighterCap))
     {
       isSighter = true;
     }

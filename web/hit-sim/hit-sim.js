@@ -65,6 +65,7 @@ class HitProbCalculator
     this.atmosphere = null;
     this.dummyTarget = null;
     this.isRunning = false;
+    this.batchTimeout = null;
 
     this.impacts = [];
     this.shotsFired = 0;
@@ -168,7 +169,7 @@ class HitProbCalculator
       return;
     }
 
-    this.totalShots = parseInt(document.getElementById('numShots').value) || 1000;
+    this.totalShots = Number(document.getElementById('numShots').value);
     this.isRunning = true;
     document.getElementById('runBtn').disabled = true;
     document.getElementById('stopBtn').disabled = false;
@@ -182,6 +183,8 @@ class HitProbCalculator
   stop()
   {
     this.isRunning = false;
+    clearTimeout(this.batchTimeout);
+    this.batchTimeout = null;
     document.getElementById('runBtn').disabled = false;
     document.getElementById('stopBtn').disabled = true;
   }
@@ -194,19 +197,35 @@ class HitProbCalculator
     if (this.dummyTarget) { this.dummyTarget.delete(); this.dummyTarget = null; }
 
     // Validate before building anything: a blank field parses to NaN and would
-    // otherwise run a full simulation producing silent garbage. Temperature,
-    // altitude, and cant are legitimately negative.
+    // otherwise run a full simulation producing silent garbage. Temperature
+    // and altitude may be negative; cant here is a spread, not a signed tilt.
     const numericFields = ['bc', 'mv', 'diameter', 'weight', 'length', 'twistRate',
       'range', 'mvSd', 'bcSd', 'windSd', 'headwindSd', 'updraftSd',
       'rifleAccuracy', 'scopeCant', 'altitude', 'temperature', 'humidity'];
-    const allowNegative = new Set(['temperature', 'altitude', 'scopeCant']);
+    const allowNegative = new Set(['temperature', 'altitude']);
     for (const id of numericFields)
     {
       const value = parseFloat(document.getElementById(id).value);
-      if (isNaN(value) || (value < 0 && !allowNegative.has(id)))
+      if (!Number.isFinite(value) || (value < 0 && !allowNegative.has(id)))
       {
         throw new Error(`invalid input for ${id}`);
       }
+    }
+
+    const shapeFields = document.getElementById('targetShape').value === 'circle'
+      ? ['circleDiameter'] : ['rectWidth', 'rectHeight'];
+    for (const id of shapeFields)
+    {
+      const value = Number(document.getElementById(id).value);
+      if (!Number.isFinite(value) || value <= 0)
+      {
+        throw new Error(`${id} must be a positive number`);
+      }
+    }
+    const numShots = Number(document.getElementById('numShots').value);
+    if (!Number.isSafeInteger(numShots) || numShots <= 0)
+    {
+      throw new Error('Shots must be a positive whole number');
     }
 
     const bc = parseFloat(document.getElementById('bc').value);
@@ -250,6 +269,7 @@ class HitProbCalculator
 
   fireNextBatch()
   {
+    this.batchTimeout = null;
     if (!this.isRunning) return;
 
     const remaining = this.totalShots - this.shotsFired;
@@ -280,7 +300,7 @@ class HitProbCalculator
       return;
     }
 
-    setTimeout(() => this.fireNextBatch(), 0);
+    this.batchTimeout = setTimeout(() => this.fireNextBatch(), 0);
   }
 
   computeAndDisplayStats()

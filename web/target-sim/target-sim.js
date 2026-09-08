@@ -171,6 +171,7 @@ class TargetSimulator
     this.totalShots = 0;
     this.totalMatches = 0;
     this.isRunning = false;
+    this.batchFrame = null;
 
     // Performance tracking
     this.perfStartMs = null;
@@ -289,8 +290,8 @@ class TargetSimulator
       length: parseFloat(document.getElementById('length').value),
       twistRate: parseFloat(document.getElementById('twistRate').value),
       range: parseFloat(document.getElementById('range').value),
-      shots: parseInt(document.getElementById('shots').value),
-      matches: parseInt(document.getElementById('matches').value),
+      shots: Number(document.getElementById('shots').value),
+      matches: Number(document.getElementById('matches').value),
       mvSd: parseFloat(document.getElementById('mvSd').value),
       bcSd: parseFloat(document.getElementById('bcSd').value),
       windSd: parseFloat(document.getElementById('windSd').value),
@@ -303,15 +304,24 @@ class TargetSimulator
       humidity: parseFloat(document.getElementById('humidity').value) / 100.0
     };
 
-    // Signed quantities: a winter temperature, below-sea-level range, or
-    // left-leaning cant are all legitimate negative inputs.
-    const allowNegative = new Set(['temperature', 'altitude', 'scopeCant']);
+    // Temperature and altitude are signed. Cant is a nonnegative spread used
+    // to sample a tilt between -value and +value on each shot.
+    const allowNegative = new Set(['temperature', 'altitude']);
 
     for (const [key, value] of Object.entries(inputs))
     {
-      if (isNaN(value) || (value < 0 && !allowNegative.has(key)))
+      if (!Number.isFinite(value) || (value < 0 && !allowNegative.has(key)))
       {
         alert(`Invalid input for ${key}: ${value}`);
+        return false;
+      }
+    }
+
+    for (const key of ['shots', 'matches'])
+    {
+      if (!Number.isSafeInteger(inputs[key]) || inputs[key] <= 0)
+      {
+        alert(`${key} must be a positive whole number`);
         return false;
       }
     }
@@ -365,6 +375,8 @@ class TargetSimulator
   {
     const wasRunning = this.isRunning;
     this.isRunning = false;
+    cancelAnimationFrame(this.batchFrame);
+    this.batchFrame = null;
     this.elements.runBtn.disabled = false;
     this.elements.stopBtn.disabled = true;
     this.elements.progressBar.style.display = 'none';
@@ -415,8 +427,8 @@ class TargetSimulator
     const twistMetersPerTurn = enableSpinEffects ? btk.Conversions.inchesToMeters(twistRate) : 0.0;
     const targetName = document.getElementById('target').value;
     const range = btk.Conversions.yardsToMeters(parseFloat(document.getElementById('range').value));
-    const shots = parseInt(document.getElementById('shots').value);
-    const matches = parseInt(document.getElementById('matches').value);
+    const shots = Number(document.getElementById('shots').value);
+    const matches = Number(document.getElementById('matches').value);
     const mvSd = btk.Conversions.fpsToMps(parseFloat(document.getElementById('mvSd').value));
     const bcSd = parseFloat(document.getElementById('bcSd').value) / 100.0; // percent -> fraction of BC
     const windSd = btk.Conversions.mphToMps(parseFloat(document.getElementById('windSd').value));
@@ -480,6 +492,7 @@ class TargetSimulator
 
   fireBatch()
   {
+    this.batchFrame = null;
     if (!this.isRunning) return;
 
     try
@@ -515,7 +528,7 @@ class TargetSimulator
       this.currentMatch++;
       this.currentShot = 0;
       this.currentShots = [];
-      requestAnimationFrame(() => this.fireBatch());
+      this.batchFrame = requestAnimationFrame(() => this.fireBatch());
     }
     catch (error)
     {
