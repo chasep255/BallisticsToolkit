@@ -42,10 +42,8 @@ namespace btk::rendering
     updateWorldBounds();
   }
 
-  Collider::Collider(btk::rendering::SteelTarget* target, float radius_m) : position_(0, 0, 0), rotation_(0, 0, 0, 1), steel_target_(target)
+  Collider::Collider(btk::rendering::SteelTarget* target, float radius_m) : position_(0, 0, 0), rotation_(0, 0, 0, 1), steel_target_(target), steel_radius_(radius_m)
   {
-    // Store radius in min_bounds_m_.x (local bounds not used for steel targets)
-    min_bounds_m_.x = radius_m;
     updateWorldBounds();
   }
 
@@ -78,7 +76,7 @@ namespace btk::rendering
     if(steel_target_)
     {
       // Steel target mode: compute bounds from target position + radius
-      float radius = min_bounds_m_.x; // Radius stored here
+      float radius = steel_radius_;
       btk::math::Vector3D com = steel_target_->getCenterOfMass();
       min_bounds_m_ = btk::math::Vector3D(com.x - radius, com.y - radius, com.z - radius);
       max_bounds_m_ = btk::math::Vector3D(com.x + radius, com.y + radius, com.z + radius);

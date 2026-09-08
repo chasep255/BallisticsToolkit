@@ -126,7 +126,7 @@ Visit the [Hit Simulator](https://www.ballisticstoolkit.com/hit-sim/hit-sim.html
 
 1. **Bullet Parameters** - BC, drag function (G1/G7), muzzle velocity, weight, diameter, length, twist rate
 2. **Target Shape** - Circle (diameter in inches) or rectangle (width/height in inches)
-3. **Range & Variability** - Target range, MV σ, BC σ (% of BC), wind σ (cross/head-tail/vertical), rifle accuracy (MOA)
+3. **Range & Variability** - Target range, MV σ, BC σ (% of BC), wind σ (cross/head-tail/vertical), rifle accuracy (MOA). Target/hit-sim, F-Class, and steel-sim all draw MV variation from a normal distribution clipped at ±3σ; the setting specifies σ before clipping.
 4. **Environment** - Altitude, temperature, humidity
 
 Run the Monte Carlo simulation and view hit probability, group spreads, extreme spread, mean radius, CEP, and radial standard deviation with a visual impact plot.

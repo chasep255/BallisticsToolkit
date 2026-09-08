@@ -37,7 +37,7 @@ namespace btk
       size_t left = 0;
       size_t right = points_.size() - 1;
 
-      while(left < right - 1)
+      while(right - left > 1)
       {
         size_t mid = left + (right - left) / 2;
         float mid_distance = points_[mid].getDistance();
@@ -92,7 +92,7 @@ namespace btk
       // Binary search to find bracketing indices [left, right]
       size_t left = 0;
       size_t right = points_.size() - 1;
-      while(left < right - 1)
+      while(right - left > 1)
       {
         size_t mid = left + (right - left) / 2;
         float mid_time = points_[mid].getTime();

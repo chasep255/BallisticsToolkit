@@ -108,8 +108,8 @@ namespace btk::rendering
     btk::math::Vector3D max_bounds_m_; ///< AABB max bounds for grid binning
 
     // Steel target mode (if not null, this is a steel target)
-    // For steel targets, min_bounds_m_.x stores the radius (local bounds not used)
     btk::rendering::SteelTarget* steel_target_ = nullptr;
+    float steel_radius_ = 0.0f; ///< Persistent radius for bounds, including swing
 
     // State
     bool enabled_ = true; ///< Enabled state (disabled colliders are skipped)

@@ -444,22 +444,13 @@ namespace btk::rendering
         btk::math::Vector3D r = world_attachment - position_;
         btk::math::Vector3D attachment_velocity = velocity_ms_ + angular_velocity_.cross(r);
 
-        // Velocity component along chain direction (positive = extending)
+        // Direction points toward the anchor, so positive velocity is shortening.
         float velocity_along_chain = attachment_velocity.dot(direction);
 
-        // Spring force: F = -k * x (restoring force)
-        btk::math::Vector3D spring_force = direction * (SPRING_CONSTANT * extension);
-
-        // Damping force: F = -c * v (dissipates energy, prevents bouncing)
-        // Only apply when extending (velocity > 0) - chains don't resist going slack
-        btk::math::Vector3D damping_force(0.0f, 0.0f, 0.0f);
-        if(velocity_along_chain > 0.0f)
-        {
-          damping_force = direction * (-CHAIN_DAMPING * velocity_along_chain);
-        }
-
-        // Total force - critically damped system prevents oscillation
-        btk::math::Vector3D total_force = spring_force + damping_force;
+        // Damping increases tension during extension and reduces it during
+        // shortening. Clamp the combined force: a chain can pull but never push.
+        float tension = std::max(0.0f, SPRING_CONSTANT * extension - CHAIN_DAMPING * velocity_along_chain);
+        btk::math::Vector3D total_force = direction * tension;
 
         // Apply force at world_attachment point (handles both linear and angular)
         applyForce(total_force, world_attachment, dt);

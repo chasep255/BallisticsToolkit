@@ -138,6 +138,7 @@ namespace btk::match
     float rifle_accuracy_; // rad
     float scope_cant_;     // rad
     float timestep_;       // s
+    float twist_rate_;     // signed m/turn
 
     // Simulator for trajectory calculations
     btk::ballistics::Simulator simulator_;

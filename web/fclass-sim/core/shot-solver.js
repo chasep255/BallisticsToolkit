@@ -18,6 +18,8 @@ import
 }
 from './btk.js';
 
+import { clippedNormalVariation } from '../../random.js';
+
 const LOG_PREFIX_SOLVER = '[ShotSolver]';
 
 export class ShotSolver
@@ -224,8 +226,8 @@ export class ShotSolver
     {
       const dt = 0.001;
 
-      // Apply MV variation in fps
-      const mvVariationFps = (Math.random() - 0.5) * 2.0 * this.mvSd; // fps
+      // Normal MV variation in fps, clipped at three sigma like target/hit-sim.
+      const mvVariationFps = clippedNormalVariation(this.mvSd);
       const actualMVFps = this.nominalMV + mvVariationFps; // fps
 
       if (this.verbose)
@@ -243,6 +245,10 @@ export class ShotSolver
 
       const btk = getBTK();
       if (!btk) throw new Error('BTK module not loaded');
+      const actualSpinRate = btk.Bullet.computeSpinRateFromTwist(
+        btk.Conversions.fpsToMps(actualMVFps),
+        btk.Conversions.inchesToMeters(this.twistRate)
+      );
 
       // Rifle accuracy in MOA, convert to radians for angular error
       const accuracyRad = btk.Conversions.moaToRadians(this.rifleAccuracyMoa);
@@ -297,7 +303,7 @@ export class ShotSolver
         this.zeroedBullet,
         bulletStartPos,
         variedVel,
-        this.zeroedBullet.getSpinRate()
+        actualSpinRate
       );
 
       // Dispose temporary vectors immediately after bullet creation

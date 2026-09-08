@@ -105,7 +105,8 @@ namespace btk::rendering
      * @param world_fixed Fixed anchor point in world coordinates (never moves)
      *
      * Rest length is automatically calculated by transforming local_attachment to world space
-     * and measuring distance to world_fixed. Spring constant is set to DEFAULT_SPRING_CONSTANT (1000 N/m).
+     * and measuring distance to world_fixed. Spring constant is 10000 N/m;
+     * damping opposes extension/shortening while total tension stays nonnegative.
      */
     void addChainAnchor(const btk::math::Vector3D& local_attachment, const btk::math::Vector3D& world_fixed);
 

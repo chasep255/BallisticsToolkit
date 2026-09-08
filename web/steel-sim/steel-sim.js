@@ -1,4 +1,5 @@
 import BallisticsToolkit from '../ballistics_toolkit_wasm.js';
+import { clippedNormalVariation } from '../random.js';
 import * as THREE from 'three';
 import
 {
@@ -2234,8 +2235,8 @@ class SteelSimulator
       0
     );
 
-    // Apply MV variation (already in SI: m/s)
-    const mvVariationMps = (Math.random() - 0.5) * 2.0 * this.mvSd_mps;
+    // Normal MV variation in m/s, clipped at three sigma like target/hit-sim.
+    const mvVariationMps = clippedNormalVariation(this.mvSd_mps);
     const actualMVMps = this.mv_mps + mvVariationMps;
 
     // Get scope dial position (in MRAD)

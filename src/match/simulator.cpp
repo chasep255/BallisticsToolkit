@@ -21,7 +21,7 @@ namespace btk::match
   Simulator::Simulator(const btk::ballistics::Bullet& bullet, float nominal_mv, const btk::match::Target& target, float target_range, const btk::physics::Atmosphere& atmosphere, float mv_sd, float bc_sd,
                        float wind_speed_sd, float headwind_sd, float updraft_sd, float rifle_accuracy, float scope_cant, float timestep, float twist_rate)
     : bullet_(bullet), nominal_mv_(nominal_mv), target_(target), target_range_(target_range), atmosphere_(atmosphere), mv_sd_(mv_sd), bc_sd_(bc_sd), wind_speed_sd_(wind_speed_sd),
-      headwind_sd_(headwind_sd), updraft_sd_(updraft_sd), rifle_accuracy_(rifle_accuracy), scope_cant_(scope_cant), timestep_(timestep), zeroed_bullet_(bullet)
+      headwind_sd_(headwind_sd), updraft_sd_(updraft_sd), rifle_accuracy_(rifle_accuracy), scope_cant_(scope_cant), timestep_(timestep), twist_rate_(twist_rate), zeroed_bullet_(bullet)
   {
     // Set up the simulator with bullet and atmosphere
     simulator_.setInitialBullet(bullet);
@@ -55,6 +55,7 @@ namespace btk::match
     btk::math::Vector3D zeroed_velocity = initial_bullet.getVelocity();
     float scale = (nominal_mv_ > 1e-6f) ? (mv_mps / nominal_mv_) : 1.0f;
     btk::math::Vector3D scaled_velocity = zeroed_velocity * scale;
+    float actual_spin_rate = btk::ballistics::Bullet::computeSpinRateFromTwist(mv_mps, twist_rate_);
 
     // Apply ballistic coefficient variation (clipped to 3-sigma). bc_sd_ is a
     // fraction of the nominal BC, matching how shooters quote BC SD as a percent.
@@ -78,7 +79,7 @@ namespace btk::match
     btk::math::Vector3D modified_velocity = btk::math::Vector3D(scaled_velocity.x + (-scaled_velocity.z) * h_angle_rad, scaled_velocity.y + (-scaled_velocity.z) * v_angle_rad, scaled_velocity.z);
 
     // Create modified bullet with new velocity
-    btk::ballistics::Bullet modified_bullet = btk::ballistics::Bullet(initial_bullet, initial_bullet.getPosition(), modified_velocity, initial_bullet.getSpinRate());
+    btk::ballistics::Bullet modified_bullet = btk::ballistics::Bullet(initial_bullet, initial_bullet.getPosition(), modified_velocity, actual_spin_rate);
 
     // Apply scope cant (random rotation about barrel axis / Z-axis)
     // This converts some elevation dial into windage, simulating mechanical rifle tilt

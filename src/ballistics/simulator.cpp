@@ -133,23 +133,16 @@ namespace btk::ballistics
     return fHoriz.cross(btk::math::Vector3D(0.0f, 1.0f, 0.0f)); // = +X when heading is -Z
   }
 
-  // Litz spin drift, injected as an acceleration.
-  //
-  // The empirical drift curve is SD(t) = C · t^1.83 with C = 1.25·(SG + 1.2)
-  // (inches, t in seconds). To let the existing RK2 integrator reproduce that
-  // displacement we supply its second time-derivative:
-  //   a(t) = d²SD/dt² = 1.83·0.83·C · t^(-0.17)
-  // directed along the horizontal "right" axis, signed by twist hand.
-  btk::math::Vector3D Simulator::computeSpinDriftAccel(const Bullet& s, float t) const
+  // Litz spin drift is an empirical displacement curve rather than a physical
+  // force. Apply its per-step displacement directly so aerodynamic drag does
+  // not attenuate a lateral velocity introduced solely to reproduce the fit.
+  float Simulator::computeSpinDriftDisplacement(float t) const
   {
     if(sg_ <= 0.0f || t <= 0.0f)
-      return btk::math::Vector3D(0.0f, 0.0f, 0.0f);
+      return 0.0f;
 
-    // C in meters (1.25·(SG+1.2) is given in inches of drift)
-    float C_m = btk::math::Conversions::inchesToMeters(1.25f * (sg_ + 1.2f));
-    float a_mag = 1.83f * 0.83f * C_m * std::pow(t, -0.17f);
-
-    return horizontalRight(s.getVelocity()) * (a_mag * static_cast<float>(twist_hand_));
+    float drift_inches = 1.25f * (sg_ + 1.2f) * std::pow(t, 1.83f);
+    return btk::math::Conversions::inchesToMeters(drift_inches);
   }
 
   // Litz crosswind aerodynamic jump.
@@ -227,8 +220,8 @@ namespace btk::ballistics
     twist_hand_ = (spin >= 0.0f) ? +1 : -1;
   }
 
-  // Calculate acceleration for a specific bullet state at flight time t
-  btk::math::Vector3D Simulator::calculateAccelerationFor(const Bullet& s, float t) const
+  // Calculate acceleration for a specific bullet state
+  btk::math::Vector3D Simulator::calculateAccelerationFor(const Bullet& s) const
   {
     btk::math::Vector3D v_rel = s.getVelocity() - wind_;
     float v_rel_mag = v_rel.magnitude();
@@ -240,11 +233,7 @@ namespace btk::ballistics
     float drag_ret = computeDeceleration(s);
     btk::math::Vector3D drag_accel = -drag_ret * (v_rel / v_rel_mag);
 
-    // Litz spin drift (steady, time-distributed). Crosswind jump is applied
-    // separately as a velocity impulse in timeStep().
-    btk::math::Vector3D drift = computeSpinDriftAccel(s, t);
-
-    return drag_accel + gravity + drift;
+    return drag_accel + gravity;
   }
 
   // Setters
@@ -426,17 +415,21 @@ namespace btk::ballistics
     Bullet s0 = current_bullet_;
     float t0 = current_time_;
 
-    // Spin-drift acceleration ~ t^(-0.17) is singular at t = 0; floor the sampled
-    // time at dt. The drift over [0, dt] is negligible, so the clamp is harmless.
-    btk::math::Vector3D a0 = calculateAccelerationFor(s0, std::max(t0, dt));
+    btk::math::Vector3D a0 = calculateAccelerationFor(s0);
     btk::math::Vector3D vHalf = s0.getVelocity() + a0 * (0.5f * dt);
     btk::math::Vector3D xHalf = s0.getPosition() + vHalf * (0.5f * dt);
 
     Bullet sHalf(s0, xHalf, vHalf, s0.getSpinRate());
-    btk::math::Vector3D aHalf = calculateAccelerationFor(sHalf, std::max(t0 + 0.5f * dt, dt));
+    btk::math::Vector3D aHalf = calculateAccelerationFor(sHalf);
 
     btk::math::Vector3D v1 = s0.getVelocity() + aHalf * dt;
     btk::math::Vector3D x1 = s0.getPosition() + vHalf * dt; // RK2 uses midpoint velocity for position
+
+    // Add exactly the increment prescribed by the empirical displacement curve.
+    // This correction changes trajectory position only; it is not a force or an
+    // air-relative velocity for the drag model to act on.
+    float drift_increment = computeSpinDriftDisplacement(t0 + dt) - computeSpinDriftDisplacement(t0);
+    x1 += horizontalRight(s0.getVelocity()) * (drift_increment * static_cast<float>(twist_hand_));
 
     current_bullet_ = Bullet(sHalf, x1, v1, s0.getSpinRate());
     current_time_ += dt;

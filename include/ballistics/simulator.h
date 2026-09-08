@@ -176,11 +176,11 @@ namespace btk::ballistics
     private:
     // Physics helpers
     float computeDeceleration(const Bullet& s) const;
-    btk::math::Vector3D calculateAccelerationFor(const Bullet& s, float t) const;
+    btk::math::Vector3D calculateAccelerationFor(const Bullet& s) const;
 
-    // Litz spin-drift acceleration: SD(t) = 1.25·(SG+1.2)·t^1.83, injected as
-    // its second time-derivative so the integrator reproduces the drift curve.
-    btk::math::Vector3D computeSpinDriftAccel(const Bullet& s, float t) const;
+    // Litz empirical spin-drift displacement:
+    // SD(t) = 1.25·(SG+1.2)·t^1.83 inches.
+    float computeSpinDriftDisplacement(float t) const;
 
     // Litz crosswind aerodynamic jump: a vertical velocity impulse applied
     // whenever the crosswind the bullet sees changes (muzzle entry + downrange).
