@@ -2870,6 +2870,7 @@ function getGameParams()
   // Parse raw values from frontend
   const mvFps = parseFloat(document.getElementById('mv').value);
   const bc = parseFloat(document.getElementById('bc').value);
+  if (!Number.isFinite(bc) || bc <= 0) throw new Error('BC must be greater than zero');
   const dragFunction = document.getElementById('dragFunction').value;
   const diameterInches = parseFloat(document.getElementById('diameter').value);
   const weightGrains = parseFloat(document.getElementById('weight').value);

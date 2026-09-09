@@ -198,17 +198,22 @@ class HitProbCalculator
 
     // Validate before building anything: a blank field parses to NaN and would
     // otherwise run a full simulation producing silent garbage. Temperature
-    // and altitude may be negative; cant here is a spread, not a signed tilt.
+    // and altitude may be negative, as may left-hand twist; cant is a spread.
     const numericFields = ['bc', 'mv', 'diameter', 'weight', 'length', 'twistRate',
       'range', 'mvSd', 'bcSd', 'windSd', 'headwindSd', 'updraftSd',
       'rifleAccuracy', 'scopeCant', 'altitude', 'temperature', 'humidity'];
-    const allowNegative = new Set(['temperature', 'altitude']);
+    const allowNegative = new Set(['temperature', 'altitude', 'twistRate']);
+    const positiveFields = new Set(['bc', 'mv', 'diameter', 'weight', 'length', 'range']);
     for (const id of numericFields)
     {
       const value = parseFloat(document.getElementById(id).value);
       if (!Number.isFinite(value) || (value < 0 && !allowNegative.has(id)))
       {
         throw new Error(`invalid input for ${id}`);
+      }
+      if (positiveFields.has(id) && value <= 0)
+      {
+        throw new Error(`${id} must be greater than zero`);
       }
     }
 

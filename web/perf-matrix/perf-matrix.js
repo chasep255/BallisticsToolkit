@@ -97,7 +97,7 @@ function validateInputs(params)
   // Temperature and altitude are legitimately negative.
   for (const [key, value] of Object.entries(params))
   {
-    if (typeof value === 'number' && isNaN(value))
+    if (typeof value === 'number' && !Number.isFinite(value))
     {
       showError(`Invalid input for "${key}". Please enter a number.`);
       return false;
@@ -116,6 +116,11 @@ function validateInputs(params)
   if (params.bcStart >= params.bcEnd)
   {
     showError('Start BC must be less than End BC');
+    return false;
+  }
+  if (params.bcStart <= 0 || params.mvStart <= 0)
+  {
+    showError('BC and muzzle velocity must be greater than zero');
     return false;
   }
   if (params.mvStart >= params.mvEnd)
@@ -339,10 +344,10 @@ function computeTrajectoryGrid(bcValues, mvValues, rangeYards, crosswindMph,
       }
       else
       {
-        driftRow.push(0);
-        dropRow.push(0);
-        velocityRow.push(0);
-        energyRow.push(0);
+        driftRow.push(null);
+        dropRow.push(null);
+        velocityRow.push(null);
+        energyRow.push(null);
       }
       
       // Cleanup
@@ -406,7 +411,8 @@ function computeSensitivityGrid(bcValues, mvValues, rangeYards,
                                          weightKg, diameterMeters, lengthMeters, dragFunction);
       
       // Sensitivity is the absolute difference in drop
-      const sensitivity = Math.abs(dropSlowMrad - dropFastMrad);
+      const sensitivity = Number.isFinite(dropSlowMrad) && Number.isFinite(dropFastMrad)
+        ? Math.abs(dropSlowMrad - dropFastMrad) : null;
       
       row.push(sensitivity);
     }
@@ -459,7 +465,7 @@ function calculateDrop(bc, mvMps, rangeMeters, temperatureK, altitudeMeters, hum
   // Get drop at range
   const point = trajectoryObj.atDistance(rangeMeters);
   
-  let dropMrad = 0;
+  let dropMrad = null;
   if (point)
   {
     const state = point.getState();
@@ -516,7 +522,7 @@ function displayResults(driftData, dropData, sensitivityData, velocityData, ener
   
   // Convert energy if needed
   const energyDisplayData = params.energyUnits === 'joules' 
-    ? energyData.map(row => row.map(ftlbs => btk.Conversions.footPoundsToJoules(ftlbs)))
+    ? energyData.map(row => row.map(ftlbs => Number.isFinite(ftlbs) ? btk.Conversions.footPoundsToJoules(ftlbs) : null))
     : energyData;
   buildTableRaw('energyTable', energyDisplayData, bcValues, mvValues, 0, true);
 
@@ -534,7 +540,7 @@ function buildTable(tableId, gridData, bcValues, mvValues, rangeYards, units, hi
 
   // Convert grid data from MRAD to selected units
   const convertedData = gridData.map(row => 
-    row.map(valueMrad => convertFromMrad(valueMrad, rangeYards, units))
+    row.map(valueMrad => Number.isFinite(valueMrad) ? convertFromMrad(valueMrad, rangeYards, units) : null)
   );
 
   // Find min and max values for color scaling
@@ -544,6 +550,7 @@ function buildTable(tableId, gridData, bcValues, mvValues, rangeYards, units, hi
   {
     for (const value of row)
     {
+      if (!Number.isFinite(value)) continue;
       if (value < minValue) minValue = value;
       if (value > maxValue) maxValue = value;
     }
@@ -584,6 +591,12 @@ function buildTable(tableId, gridData, bcValues, mvValues, rangeYards, units, hi
     {
       const cell = row.insertCell();
       const value = convertedData[i][j];
+      if (!Number.isFinite(value))
+      {
+        cell.textContent = '—';
+        cell.title = 'Unavailable: trajectory did not reach this range within the simulation time limit.';
+        continue;
+      }
       cell.textContent = value.toFixed(decimals);
       
       // Apply color based on value
@@ -608,6 +621,7 @@ function buildTableRaw(tableId, gridData, bcValues, mvValues, decimals, higherIs
   {
     for (const value of row)
     {
+      if (!Number.isFinite(value)) continue;
       if (value < minValue) minValue = value;
       if (value > maxValue) maxValue = value;
     }
@@ -645,6 +659,12 @@ function buildTableRaw(tableId, gridData, bcValues, mvValues, decimals, higherIs
     {
       const cell = row.insertCell();
       const value = gridData[i][j];
+      if (!Number.isFinite(value))
+      {
+        cell.textContent = '—';
+        cell.title = 'Unavailable: trajectory did not reach this range within the simulation time limit.';
+        continue;
+      }
       cell.textContent = Math.round(value).toLocaleString();
       
       // Apply color based on value

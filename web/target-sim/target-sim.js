@@ -304,15 +304,21 @@ class TargetSimulator
       humidity: parseFloat(document.getElementById('humidity').value) / 100.0
     };
 
-    // Temperature and altitude are signed. Cant is a nonnegative spread used
+    // Temperature, altitude, and twist are signed. Cant is a nonnegative spread used
     // to sample a tilt between -value and +value on each shot.
-    const allowNegative = new Set(['temperature', 'altitude']);
+    const allowNegative = new Set(['temperature', 'altitude', 'twistRate']);
+    const positiveFields = new Set(['bc', 'mv', 'diameter', 'weight', 'length', 'range']);
 
     for (const [key, value] of Object.entries(inputs))
     {
       if (!Number.isFinite(value) || (value < 0 && !allowNegative.has(key)))
       {
         alert(`Invalid input for ${key}: ${value}`);
+        return false;
+      }
+      if (positiveFields.has(key) && value <= 0)
+      {
+        alert(`${key} must be greater than zero`);
         return false;
       }
     }

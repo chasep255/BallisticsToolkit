@@ -62,7 +62,7 @@
             <div class="param-item"><label for="weight" title="Bullet weight in grains">Weight (gr)</label><input type="number" id="weight" value="140" step="0.1" min="1" max="500"></div>
             <div class="param-item"><label for="diameter" title="Bullet diameter in inches">Dia (in)</label><input type="number" id="diameter" value="0.264" step="0.001" min="0.1" max="1.0"></div>
             <div class="param-item"><label for="length" title="Bullet length in inches">Length (in)</label><input type="number" id="length" value="1.4" step="0.01" min="0.1" max="3.0"></div>
-            <div class="param-item"><label for="twistRate" title="Barrel twist rate in inches per turn">Twist (in/turn)</label><input type="number" id="twistRate" value="8" step="0.1" min="0.1" max="20"></div>
+            <div class="param-item"><label for="twistRate" title="Barrel twist rate in inches per turn; positive = right-hand, negative = left-hand">Twist (in/turn)</label><input type="number" id="twistRate" value="8" step="0.1" min="-20" max="20"></div>
             <div class="param-item" style="display: flex; align-items: center; gap: 8px;"><input type="checkbox" id="enableSpinEffects" checked style="width: auto; margin: 0;"><label for="enableSpinEffects" style="margin: 0; font-weight: normal;">Spin Effects</label></div>
             <div class="param-item"><label for="range" title="Target range in yards">Range (yd)</label><input type="number" id="range" value="600" step="50" min="50" max="2000"></div>
             <div class="param-item"><label for="targetShape" title="Target shape for hit testing">Shape</label><select id="targetShape"><option value="circle" selected>Circle</option><option value="rectangle">Rectangle</option></select></div>
@@ -157,7 +157,7 @@
                         <strong>Drag:</strong> G7 for modern boat-tails; G1 for older/flat-base data.<br><br>
                         <strong>MV (fps):</strong> Muzzle velocity in feet per second.<br><br>
                         <strong>Weight / Diameter / Length:</strong> Bullet geometry and mass used by the trajectory model.<br><br>
-                        <strong>Twist (in/turn):</strong> Barrel twist rate (e.g., 8 for 1:8 twist).<br><br>
+                        <strong>Twist (in/turn):</strong> Barrel twist rate: 8 for right-hand 1:8 twist, -8 for left-hand 1:8 twist.<br><br>
                         <strong>Spin Effects:</strong> Includes spin drift and crosswind jump for realism.<br><br>
                         <strong>Range (yd):</strong> Distance to the target the shots are fired at.<br><br>
                         <strong>Shots:</strong> Number of shots to simulate; more shots give smoother statistics.

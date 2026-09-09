@@ -368,7 +368,8 @@ namespace btk::ballistics
 
     while(current_time_ < max_sim_time)
     {
-      timeStep(dt);
+      // Honor the caller's time budget even when it is not a multiple of dt.
+      timeStep(std::min(dt, max_sim_time - current_time_));
       if(-current_bullet_.getPositionZ() > max_distance)
         break;
     }
@@ -397,8 +398,8 @@ namespace btk::ballistics
       float z = current_bullet_.getPositionZ();
       wind_ = wind_gen(x, y, z);
 
-      // Step forward (uses wind_ for acceleration calculation)
-      timeStep(dt);
+      // Use a partial final step so each rendered frame advances only its elapsed time.
+      timeStep(std::min(dt, max_sim_time - current_time_));
 
       if(-current_bullet_.getPositionZ() > max_distance)
         break;

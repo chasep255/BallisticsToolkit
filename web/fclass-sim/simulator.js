@@ -775,6 +775,9 @@ function restartGame()
 
 function getGameParams()
 {
+  const bc = parseFloat(document.getElementById('bc').value);
+  if (!Number.isFinite(bc) || bc <= 0) throw new Error('BC must be greater than zero');
+
   const fclassMode = document.getElementById('fclassMode').value;
 
   // Parse F-Class mode to get distance (format: "fclass-300", "fclass-500", etc.)
@@ -812,7 +815,7 @@ function getGameParams()
     turnSeconds: turnTimeValue === 'unlimited' ? null : parseInt(turnTimeValue),
     // Bullet parameters
     mv: parseFloat(document.getElementById('mv').value),
-    bc: parseFloat(document.getElementById('bc').value),
+    bc: bc,
     dragFunction: document.getElementById('dragFunction').value,
     diameter: parseFloat(document.getElementById('diameter').value),
     weight: parseFloat(document.getElementById('weight').value),
@@ -2372,6 +2375,11 @@ class FClassSimulator
     }
 
     this.scopeStates[this.activeScopePlayer] = this.captureScopeState();
+    // Held controls belong to the outgoing player, not the scope being restored.
+    for (const keys of [this.spottingScopeKeys, this.rifleScopeKeys])
+    {
+      for (const key of Object.keys(keys)) keys[key] = false;
+    }
     if (this.scopeStates[next])
     {
       this.applyScopeState(this.scopeStates[next]);

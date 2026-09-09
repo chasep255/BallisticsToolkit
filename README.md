@@ -82,6 +82,8 @@ Client-side web-based ballistics calculator and simulation suite for long-range 
 
 ## Quick Start
 
+Twist inputs use inches per turn: positive for right-hand rifling (e.g., 8), negative for left-hand rifling (e.g., -8).
+
 ### Ballistic Calculator
 Visit the [Ballistic Calculator](https://www.ballisticstoolkit.com/ballistic-calc/ballistic-calc.html) and enter your:
 

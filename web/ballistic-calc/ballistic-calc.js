@@ -81,214 +81,246 @@ function calculateTrajectory()
 
   // Reject blank/NaN fields up front: a NaN max range would otherwise run the
   // simulation to its full 60 s time cap and produce an empty table.
-  // Temperature and altitude are legitimately negative.
+  // Temperature, altitude, and left-hand twist are legitimately negative.
   const numericFields = ['weight', 'diameter', 'bc', 'length', 'twistRate',
     'temperature', 'humidity', 'altitude', 'muzzleVelocity', 'zeroRange',
     'scopeHeight', 'maxRange', 'step', 'windSpeed', 'windDirection'];
-  const allowNegative = new Set(['temperature', 'altitude']);
+  const allowNegative = new Set(['temperature', 'altitude', 'twistRate']);
+  const positiveFields = new Set(['weight', 'diameter', 'bc', 'length', 'muzzleVelocity', 'zeroRange', 'maxRange', 'step']);
   for (const id of numericFields)
   {
     const value = parseFloat(document.getElementById(id).value);
-    if (isNaN(value) || (value < 0 && !allowNegative.has(id)))
+    if (!Number.isFinite(value) || (value < 0 && !allowNegative.has(id)))
     {
       showError(`Invalid input for "${id}". Please enter a number.`);
       return;
     }
+    if (positiveFields.has(id) && value <= 0)
+    {
+      showError(`"${id}" must be greater than zero.`);
+      return;
+    }
   }
 
-  // Get form values and convert to proper units
-  const weight = btk.Conversions.grainsToKg(parseFloat(document.getElementById('weight').value));
-  const diameter = btk.Conversions.inchesToMeters(parseFloat(document.getElementById('diameter').value));
-  const bc = parseFloat(document.getElementById('bc').value);
-  const length = btk.Conversions.inchesToMeters(parseFloat(document.getElementById('length').value));
-  const twistRate = parseFloat(document.getElementById('twistRate').value);
-  const dragFunction = document.getElementById('dragFunction').value;
-  const temperature = btk.Conversions.fahrenheitToKelvin(parseFloat(document.getElementById('temperature').value));
-  const humidity = parseFloat(document.getElementById('humidity').value) / 100.0; // Convert percentage to decimal
-  const altitude = btk.Conversions.feetToMeters(parseFloat(document.getElementById('altitude').value));
-  const muzzleVelocity = btk.Conversions.fpsToMps(parseFloat(document.getElementById('muzzleVelocity').value));
-  const zeroRange = btk.Conversions.yardsToMeters(parseFloat(document.getElementById('zeroRange').value));
-  const scopeHeight = btk.Conversions.inchesToMeters(parseFloat(document.getElementById('scopeHeight').value));
-  const maxRange = btk.Conversions.yardsToMeters(parseFloat(document.getElementById('maxRange').value));
-  const step = btk.Conversions.yardsToMeters(parseFloat(document.getElementById('step').value));
-  if (step <= 0)
+  if (parseFloat(document.getElementById('humidity').value) > 100)
   {
-    showError('Step size must be greater than 0.');
+    showError('Humidity must be between 0 and 100%.');
     return;
   }
-  const windSpeed = btk.Conversions.mphToMps(parseFloat(document.getElementById('windSpeed').value));
 
-  // Wind direction (o'clock convention): where the wind is COMING FROM,
-  // with the target at 12 o'clock:
-  //  - 12 o'clock = from target (headwind)
-  //  -  6 o'clock = from behind shooter (tailwind)
-  //  -  3 o'clock = from right (full-value crosswind)
-  //  -  9 o'clock = from left (full-value crosswind)
-  //
-  // oclockToRadians returns the origin direction angle φ in radians,
-  // measured clockwise from 12 o'clock. We convert this to the direction
-  // the wind is BLOWING TOWARD (θ) in BTK coordinates by negating it:
-  //   θ = -φ
-  const windOriginAngle = btk.Conversions.oclockToRadians(parseFloat(document.getElementById('windDirection').value));
-  const windDirection = -windOriginAngle;
-
-  // Calculate spin rate from twist rate (always calculate for display, but only use in simulation if enabled)
-  const enableSpinEffects = document.getElementById('enableSpinEffects').checked;
-  const spinRateForDisplay = btk.Bullet.computeSpinRateFromTwist(muzzleVelocity, btk.Conversions.inchesToMeters(twistRate));
-  const spinRate = enableSpinEffects ? spinRateForDisplay : 0.0;
-
-  // Create bullet
-  const bullet = new btk.Bullet(
-    weight,
-    diameter,
-    length,
-    bc,
-    dragFunction === 'G1' ? btk.DragFunction.G1 : btk.DragFunction.G7
-  );
-
-  // Create atmosphere
-  const atmosphere = new btk.Atmosphere(temperature, altitude, humidity, 0.0);
-
-  // Create simulator
-  const simulator = new btk.BallisticsSimulator();
-  simulator.setInitialBullet(bullet);
-  simulator.setAtmosphere(atmosphere);
-
-  // Compute zero with no wind
-  const zeroWind = new btk.Vector3D(0, 0, 0);
-  simulator.setWind(zeroWind);
-  zeroWind.delete(); // Dispose Vector3D to prevent memory leak
-
-  // Create target position vector (x=crossrange, y=vertical, z=-downrange)
-  const targetPos = new btk.Vector3D(0, scopeHeight, -zeroRange);
-  simulator.computeZero(
-    muzzleVelocity,
-    targetPos,
-    0.001, // dt (time step)
-    20, // max_iterations
-    1e-6, // tolerance (m): 1mm was too loose (~0.038 MOA of residual at a 100yd zero)
-    spinRate // spin_rate calculated from twist
-  );
-  targetPos.delete(); // Dispose Vector3D to prevent memory leak
-
-  // Wind vector in BTK coordinate system: X=crossrange (right), Y=up, Z=-downrange.
-  // With the convention above and θ = -φ:
-  //  - 12 o'clock (from target)  → headwind (+Z, against bullet flight)
-  //  -  6 o'clock (from behind) → tailwind (−Z, with bullet flight)
-  //  -  3 o'clock (from right)  → wind blowing left (−X), full-value crosswind
-  //  -  9 o'clock (from left)   → wind blowing right (+X), full-value crosswind
-  const windX = windSpeed * Math.sin(windDirection); // Crossrange component (+X = wind blowing to the right)
-  const windY = 0.0; // No vertical component
-  const windZ = windSpeed * Math.cos(windDirection); // Downrange component (+Z = headwind from target, −Z = tailwind from behind)
-
-  const windVector = new btk.Vector3D(windX, windY, windZ);
-  simulator.setWind(windVector);
-  windVector.delete(); // Dispose Vector3D to prevent memory leak
-
-  // Simulate trajectory (trajectory is owned by simulator, get reference to it)
-  simulator.simulate(maxRange, 0.001, 60.0);
-  const trajectoryObj = simulator.getTrajectory();
-
-  // Extract trajectory points at specified intervals
-  const trajectory = [];
-
-  for (let range = 0; range <= maxRange; range += step)
+  // Keep ownership local so failed zeroing or simulation also releases WASM objects.
+  const objects = [];
+  const own = object =>
   {
-    const point = trajectoryObj.atDistance(range);
-    if (!point)
-    {
-      console.warn(`Failed to get trajectory point at range ${range}m`);
-      continue;
-    }
-    const state = point.getState();
-    const position = state.getPosition();
-
-    // Calculate drop relative to scope height
-    // In new coordinate system: X=crossrange, Y=up, Z=-downrange
-    const bulletHeight = position.y; // Vertical component is now Y
-    const dropMeters = bulletHeight - scopeHeight;
-    const dropMrad = range > 0 ? (dropMeters / range) * 1000 : 0;
-
-    // Calculate drift (crosswind component)
-    const driftMeters = position.x; // Crossrange component is now X
-    const driftMrad = range > 0 ? (driftMeters / range) * 1000 : 0;
-
-    // Get deceleration (drag retardation) for this bullet state
-    const decelerationMps2 = simulator.getDeceleration(state);
-    const decelerationFps2 = btk.Conversions.mpsToFps(decelerationMps2);
-
-    trajectory.push(
-    {
-      range: btk.Conversions.metersToYards(range),
-      drop: dropMrad,
-      drift: driftMrad,
-      velocity: btk.Conversions.mpsToFps(state.getTotalVelocity()),
-      energy: btk.Conversions.joulesToFootPounds(point.getKineticEnergy()),
-      time: point.getTime(),
-      deceleration: decelerationFps2
-    });
-
-    position.delete();
-    state.delete();
-    point.delete();
-  }
-
-  // Get atmospheric data before deleting the atmosphere object
-  const airDensity = atmosphere.getAirDensity();
-  const pressure = atmosphere.getPressure();
-  const speedOfSound = atmosphere.getSpeedOfSound();
-  const tempKelvin = atmosphere.getTemperature();
-
-  // Get bullet properties before deleting
-  const sectionalDensity = bullet.getSectionalDensity();
-
-  // Convert spin rate to RPM (using BTK's conversion formula: rpm = radps * 60 / (2 * π))
-  // Always calculate from the display spin rate, not the simulation spin rate
-  const spinRateRpm = spinRateForDisplay * 60.0 / (2.0 * Math.PI);
-
-  // Miller stability factor. We show both the base factor (standard sea-level
-  // conditions) and the factor corrected to actual muzzle conditions (velocity +
-  // air density), the corrected one matches the SG definition Litz's spin-drift
-  // and aerodynamic-jump formulas are fit against, and is what drives the model.
-  const twistRateInches = parseFloat(document.getElementById('twistRate').value);
-  const millerStabilityFactorBase = bullet.computeMillerStabilityFactor(twistRateInches);
-  const millerStabilityFactor = bullet.computeMillerStabilityFactorCorrected(
-    twistRateInches,
-    muzzleVelocity,
-    atmosphere.getTemperature(),
-    atmosphere.getPressure()
-  );
-
-  // Collect all input parameters for display
-  const inputParams = {
-    weight: parseFloat(document.getElementById('weight').value),
-    diameter: parseFloat(document.getElementById('diameter').value),
-    bc: parseFloat(document.getElementById('bc').value),
-    dragFunction: dragFunction,
-    length: parseFloat(document.getElementById('length').value),
-    twistRate: twistRateInches,
-    enableSpinEffects: enableSpinEffects,
-    muzzleVelocity: parseFloat(document.getElementById('muzzleVelocity').value),
-    zeroRange: parseFloat(document.getElementById('zeroRange').value),
-    scopeHeight: parseFloat(document.getElementById('scopeHeight').value),
-    temperature: parseFloat(document.getElementById('temperature').value),
-    humidity: parseFloat(document.getElementById('humidity').value),
-    altitude: parseFloat(document.getElementById('altitude').value),
-    windSpeed: parseFloat(document.getElementById('windSpeed').value),
-    windDirection: parseFloat(document.getElementById('windDirection').value),
-    maxRange: parseFloat(document.getElementById('maxRange').value),
-    step: parseFloat(document.getElementById('step').value),
-    angleUnits: document.getElementById('angleUnits').value
+    objects.push(object);
+    return object;
   };
+  try
+  {
+    // Get form values and convert to proper units
+    const weight = btk.Conversions.grainsToKg(parseFloat(document.getElementById('weight').value));
+    const diameter = btk.Conversions.inchesToMeters(parseFloat(document.getElementById('diameter').value));
+    const bc = parseFloat(document.getElementById('bc').value);
+    const length = btk.Conversions.inchesToMeters(parseFloat(document.getElementById('length').value));
+    const twistRate = parseFloat(document.getElementById('twistRate').value);
+    const dragFunction = document.getElementById('dragFunction').value;
+    const temperature = btk.Conversions.fahrenheitToKelvin(parseFloat(document.getElementById('temperature').value));
+    const humidity = parseFloat(document.getElementById('humidity').value) / 100.0; // Convert percentage to decimal
+    const altitude = btk.Conversions.feetToMeters(parseFloat(document.getElementById('altitude').value));
+    const muzzleVelocity = btk.Conversions.fpsToMps(parseFloat(document.getElementById('muzzleVelocity').value));
+    const zeroRange = btk.Conversions.yardsToMeters(parseFloat(document.getElementById('zeroRange').value));
+    const scopeHeight = btk.Conversions.inchesToMeters(parseFloat(document.getElementById('scopeHeight').value));
+    const maxRange = btk.Conversions.yardsToMeters(parseFloat(document.getElementById('maxRange').value));
+    const step = btk.Conversions.yardsToMeters(parseFloat(document.getElementById('step').value));
+    if (step <= 0)
+    {
+      showError('Step size must be greater than 0.');
+      return;
+    }
+    const windSpeed = btk.Conversions.mphToMps(parseFloat(document.getElementById('windSpeed').value));
 
-  // Display results
-  displayResults(trajectory, airDensity, pressure, speedOfSound, tempKelvin, sectionalDensity, spinRateRpm, enableSpinEffects, millerStabilityFactor, millerStabilityFactorBase, inputParams);
+    // Wind direction (o'clock convention): where the wind is COMING FROM,
+    // with the target at 12 o'clock:
+    //  - 12 o'clock = from target (headwind)
+    //  -  6 o'clock = from behind shooter (tailwind)
+    //  -  3 o'clock = from right (full-value crosswind)
+    //  -  9 o'clock = from left (full-value crosswind)
+    //
+    // oclockToRadians returns the origin direction angle φ in radians,
+    // measured clockwise from 12 o'clock. We convert this to the direction
+    // the wind is BLOWING TOWARD (θ) in BTK coordinates by negating it:
+    //   θ = -φ
+    const windOriginAngle = btk.Conversions.oclockToRadians(parseFloat(document.getElementById('windDirection').value));
+    const windDirection = -windOriginAngle;
 
-  // Dispose BTK objects to prevent memory leaks
-  // Note: trajectoryObj is owned by simulator, don't delete it
-  simulator.delete();
-  atmosphere.delete();
-  bullet.delete();
+    // Calculate spin rate from twist rate (always calculate for display, but only use in simulation if enabled)
+    const enableSpinEffects = document.getElementById('enableSpinEffects').checked;
+    const spinRateForDisplay = btk.Bullet.computeSpinRateFromTwist(muzzleVelocity, btk.Conversions.inchesToMeters(twistRate));
+    const spinRate = enableSpinEffects ? spinRateForDisplay : 0.0;
+
+    // Create bullet
+    const bullet = own(new btk.Bullet(
+      weight,
+      diameter,
+      length,
+      bc,
+      dragFunction === 'G1' ? btk.DragFunction.G1 : btk.DragFunction.G7
+    ));
+
+    // Create atmosphere
+    const atmosphere = own(new btk.Atmosphere(temperature, altitude, humidity, 0.0));
+
+    // Create simulator
+    const simulator = own(new btk.BallisticsSimulator());
+    simulator.setInitialBullet(bullet);
+    simulator.setAtmosphere(atmosphere);
+
+    // Compute zero with no wind
+    const zeroWind = own(new btk.Vector3D(0, 0, 0));
+    simulator.setWind(zeroWind);
+
+    // Create target position vector (x=crossrange, y=vertical, z=-downrange)
+    const targetPos = own(new btk.Vector3D(0, scopeHeight, -zeroRange));
+    simulator.computeZero(
+      muzzleVelocity,
+      targetPos,
+      0.001, // dt (time step)
+      20, // max_iterations
+      1e-6, // tolerance (m): 1mm was too loose (~0.038 MOA of residual at a 100yd zero)
+      spinRate // spin_rate calculated from twist
+    );
+
+    // Wind vector in BTK coordinate system: X=crossrange (right), Y=up, Z=-downrange.
+    // With the convention above and θ = -φ:
+    //  - 12 o'clock (from target)  → headwind (+Z, against bullet flight)
+    //  -  6 o'clock (from behind) → tailwind (−Z, with bullet flight)
+    //  -  3 o'clock (from right)  → wind blowing left (−X), full-value crosswind
+    //  -  9 o'clock (from left)   → wind blowing right (+X), full-value crosswind
+    const windX = windSpeed * Math.sin(windDirection); // Crossrange component (+X = wind blowing to the right)
+    const windY = 0.0; // No vertical component
+    const windZ = windSpeed * Math.cos(windDirection); // Downrange component (+Z = headwind from target, −Z = tailwind from behind)
+
+    const windVector = own(new btk.Vector3D(windX, windY, windZ));
+    simulator.setWind(windVector);
+
+    // Simulate trajectory (trajectory is owned by simulator, get reference to it)
+    simulator.simulate(maxRange, 0.001, 60.0);
+    const trajectoryObj = simulator.getTrajectory();
+
+    // Extract trajectory points at specified intervals
+    const trajectory = [];
+
+    for (let range = 0; range <= maxRange; range += step)
+    {
+      const point = trajectoryObj.atDistance(range);
+      if (!point)
+      {
+        console.warn(`Failed to get trajectory point at range ${range}m`);
+        continue;
+      }
+      let state;
+      let position;
+      try
+      {
+        state = point.getState();
+        position = state.getPosition();
+
+        // Calculate drop relative to scope height
+        // In new coordinate system: X=crossrange, Y=up, Z=-downrange
+        const bulletHeight = position.y; // Vertical component is now Y
+        const dropMeters = bulletHeight - scopeHeight;
+        const dropMrad = range > 0 ? (dropMeters / range) * 1000 : 0;
+
+        // Calculate drift (crosswind component)
+        const driftMeters = position.x; // Crossrange component is now X
+        const driftMrad = range > 0 ? (driftMeters / range) * 1000 : 0;
+
+        // Get deceleration (drag retardation) for this bullet state
+        const decelerationMps2 = simulator.getDeceleration(state);
+        const decelerationFps2 = btk.Conversions.mpsToFps(decelerationMps2);
+
+        trajectory.push(
+        {
+          range: btk.Conversions.metersToYards(range),
+          drop: dropMrad,
+          drift: driftMrad,
+          velocity: btk.Conversions.mpsToFps(state.getTotalVelocity()),
+          energy: btk.Conversions.joulesToFootPounds(point.getKineticEnergy()),
+          time: point.getTime(),
+          deceleration: decelerationFps2
+        });
+
+      }
+      finally
+      {
+        position?.delete();
+        state?.delete();
+        point.delete();
+      }
+    }
+
+    // Get atmospheric data before deleting the atmosphere object
+    const airDensity = atmosphere.getAirDensity();
+    const pressure = atmosphere.getPressure();
+    const speedOfSound = atmosphere.getSpeedOfSound();
+    const tempKelvin = atmosphere.getTemperature();
+
+    // Get bullet properties before deleting
+    const sectionalDensity = bullet.getSectionalDensity();
+
+    // Convert spin rate to RPM (using BTK's conversion formula: rpm = radps * 60 / (2 * π))
+    // Always calculate from the display spin rate, not the simulation spin rate
+    const spinRateRpm = spinRateForDisplay * 60.0 / (2.0 * Math.PI);
+
+    // Miller stability factor. We show both the base factor (standard sea-level
+    // conditions) and the factor corrected to actual muzzle conditions (velocity +
+    // air density), the corrected one matches the SG definition Litz's spin-drift
+    // and aerodynamic-jump formulas are fit against, and is what drives the model.
+    const twistRateInches = parseFloat(document.getElementById('twistRate').value);
+    const millerStabilityFactorBase = bullet.computeMillerStabilityFactor(twistRateInches);
+    const millerStabilityFactor = bullet.computeMillerStabilityFactorCorrected(
+      twistRateInches,
+      muzzleVelocity,
+      atmosphere.getTemperature(),
+      atmosphere.getPressure()
+    );
+
+    // Collect all input parameters for display
+    const inputParams = {
+      weight: parseFloat(document.getElementById('weight').value),
+      diameter: parseFloat(document.getElementById('diameter').value),
+      bc: parseFloat(document.getElementById('bc').value),
+      dragFunction: dragFunction,
+      length: parseFloat(document.getElementById('length').value),
+      twistRate: twistRateInches,
+      enableSpinEffects: enableSpinEffects,
+      muzzleVelocity: parseFloat(document.getElementById('muzzleVelocity').value),
+      zeroRange: parseFloat(document.getElementById('zeroRange').value),
+      scopeHeight: parseFloat(document.getElementById('scopeHeight').value),
+      temperature: parseFloat(document.getElementById('temperature').value),
+      humidity: parseFloat(document.getElementById('humidity').value),
+      altitude: parseFloat(document.getElementById('altitude').value),
+      windSpeed: parseFloat(document.getElementById('windSpeed').value),
+      windDirection: parseFloat(document.getElementById('windDirection').value),
+      maxRange: parseFloat(document.getElementById('maxRange').value),
+      step: parseFloat(document.getElementById('step').value),
+      angleUnits: document.getElementById('angleUnits').value
+    };
+
+    // Display results
+    displayResults(trajectory, airDensity, pressure, speedOfSound, tempKelvin, sectionalDensity, spinRateRpm, enableSpinEffects, millerStabilityFactor, millerStabilityFactorBase, inputParams);
+
+  }
+  catch (error)
+  {
+    console.error('Trajectory calculation failed:', error);
+    showError('Unable to calculate this trajectory. Check the bullet, atmosphere, muzzle velocity, and zero range.');
+  }
+  finally
+  {
+    // The trajectory reference belongs to the simulator and is not deleted separately.
+    for (const object of objects.reverse()) object.delete();
+  }
 }
 
 function displayResults(trajectory, airDensity, pressure, speedOfSound, tempKelvin, sectionalDensity, spinRateRpm, enableSpinEffects, millerStabilityFactor, millerStabilityFactorBase, inputParams)
@@ -335,7 +367,7 @@ function displayResults(trajectory, airDensity, pressure, speedOfSound, tempKelv
   
   infoHTML += `<br><strong>Bullet Properties:</strong> Sectional Density: ${sectionalDensityLbPerSqIn.toFixed(3)} lb/in²`;
   
-  if (spinRateRpm > 0)
+  if (spinRateRpm !== 0)
   {
     infoHTML += ` | Spin Rate: ${Math.abs(spinRateRpm).toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} RPM`;
   }
@@ -400,6 +432,7 @@ function showError(message)
   const errorDiv = document.getElementById('error');
   errorDiv.textContent = message;
   errorDiv.style.display = 'block';
+  document.getElementById('results').style.display = 'none';
   document.getElementById('printBtn').disabled = true;
 }
 

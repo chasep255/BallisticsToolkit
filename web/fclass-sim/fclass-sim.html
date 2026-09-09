@@ -90,7 +90,7 @@
       <div class="param-item"><label for="diameter" title="Bullet diameter in inches">Dia (in)</label><input type="number" id="diameter" value="0.264" step="0.001" min="0.1" max="1.0" title="Bullet diameter in inches"></div>
       <div class="param-item"><label for="weight" title="Bullet weight in grains">Wt (gr)</label><input type="number" id="weight" value="140" step="1" min="10" max="1000" title="Bullet weight in grains"></div>
       <div class="param-item"><label for="length" title="Bullet length in inches">Len (in)</label><input type="number" id="length" value="1.4" step="0.01" min="0.1" max="5.0" title="Bullet length in inches"></div>
-      <div class="param-item"><label for="twist" title="Barrel twist rate in inches per turn">Twist (in/turn)</label><input type="number" id="twist" value="8.0" step="0.1" min="1" max="20" title="Barrel twist rate in inches per turn"></div>
+      <div class="param-item"><label for="twist" title="Barrel twist rate in inches per turn; positive = right-hand, negative = left-hand">Twist (in/turn)</label><input type="number" id="twist" value="8.0" step="0.1" min="-20" max="20" title="Barrel twist rate in inches per turn; positive = right-hand, negative = left-hand"></div>
       <div class="param-item" style="display: flex; align-items: center; gap: 8px;"><input type="checkbox" id="enableSpinEffects" checked style="width: auto; margin: 0;"><label for="enableSpinEffects" style="margin: 0; font-weight: normal;" title="Enable spin drift and crosswind jump effects.">Enable Spin Effects</label></div>
       <div class="param-item" style="display: flex; align-items: center; gap: 8px;"><input type="checkbox" id="showBulletTrace" checked style="width: auto; margin: 0;"><label for="showBulletTrace" style="margin: 0; font-weight: normal;" title="Show the bullet glow / vapor trail as it travels downrange.">Show Bullet Trace</label></div>
       <div class="param-item" data-no-persist style="display: flex; align-items: center; gap: 8px;"><input type="checkbox" id="remotePlayEnable" style="width: auto; margin: 0;"><label for="remotePlayEnable" style="margin: 0; font-weight: normal;" title="Stream this sim to another person who plays it remotely. Set up the connection before starting so the match clock doesn't run during setup.">Host Remote Play <span style="color:#b06000;">(Beta)</span></label></div>
@@ -314,7 +314,7 @@
             - <strong>MV:</strong> Muzzle velocity in fps (critical for trajectory/time-of-flight)<br>
             - <strong>MV σ:</strong> Normal velocity variation in fps, clipped at ±3σ (lower = more consistent). σ specifies the standard deviation before clipping.<br>
             - <strong>Accuracy:</strong> Rifle+shooter precision in MOA (1 MOA ≈ 1" at 100 yards)<br>
-            - <strong>Twist:</strong> Barrel twist rate (e.g., 8 for 1:8 twist, calculates spin rate)<br>
+            - <strong>Twist:</strong> Barrel twist rate: positive for right-hand twist, negative for left-hand twist (e.g., 8 or -8 for 1:8 twist)<br>
             - <strong>Reticle:</strong> SFP (fixed size) or FFP (scales with zoom)<br>
             - <strong>Reticle Color:</strong> grey, dull red (default), bright red, bright green or bright yellow, whichever you pick up fastest against the target; the dial readout uses the same color<br><br>
 

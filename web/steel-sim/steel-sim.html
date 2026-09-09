@@ -91,8 +91,8 @@
         <input type="number" id="length" value="1.4" step="0.01" min="0.1" max="5.0" title="Bullet length in inches">
       </div>
       <div class="param-item">
-        <label for="twist" title="Barrel twist rate in inches per turn (e.g., 8 for 1:8 twist)">Twist (in/turn)</label>
-        <input type="number" id="twist" value="8.0" step="0.1" min="1" max="20" title="Barrel twist rate in inches per turn (e.g., 8 for 1:8 twist)">
+        <label for="twist" title="Barrel twist rate in inches per turn; positive = right-hand, negative = left-hand (e.g., 8 for 1:8 twist)">Twist (in/turn)</label>
+        <input type="number" id="twist" value="8.0" step="0.1" min="-20" max="20" title="Barrel twist rate in inches per turn; positive = right-hand, negative = left-hand (e.g., 8 for 1:8 twist)">
       </div>
       <div class="param-item">
         <label for="mvSd" title="Muzzle velocity variation in fps - typical values: 5-15 fps">MV σ (fps)</label>
@@ -315,7 +315,7 @@
             - <strong>BC:</strong> Ballistic coefficient - higher = less drift/drop<br>
             - <strong>Drag Function:</strong> G7 (modern boat-tail) or G1 (flat-base/older)<br>
             - <strong>Diameter/Weight/Length:</strong> For spin calculations<br>
-            - <strong>Twist:</strong> Barrel twist rate (inches per turn)<br>
+            - <strong>Twist:</strong> Barrel twist rate in inches per turn; positive for right-hand twist, negative for left-hand twist<br>
             - <strong>MV σ:</strong> Normal muzzle velocity variation (fps), clipped at ±3σ. σ specifies the standard deviation before clipping.<br>
             - <strong>Accuracy:</strong> Rifle+shooter precision in MOA<br>
             - <strong>Zero Distance:</strong> Distance at which rifle is zeroed (yards)<br>

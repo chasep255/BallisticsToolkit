@@ -109,7 +109,7 @@ namespace btk::ballistics
      * @brief Simulate trajectory from current state to maximum distance
      *
      * @param max_distance Maximum distance to simulate in m
-     * @param dt Time step for simulation in s (default: 0.001f)
+     * @param dt Maximum time step in s; the final step is shortened to fit max_time (default: 0.001f)
      * @param max_time Maximum simulation time in s (default: 60.0f)
      */
     void simulate(float max_distance, float dt = 0.001f, float max_time = 60.0f);
@@ -119,7 +119,7 @@ namespace btk::ballistics
      *
      * @param max_distance Maximum distance to simulate in m
      * @param dt Time step for simulation in s
-     * @param max_time Maximum simulation time in s
+     * @param max_time Maximum simulation time in s; the final step is shortened to fit
      * @param wind_gen Wind generator for position/time-dependent wind
      */
     void simulate(float max_distance, float dt, float max_time, const btk::physics::WindGenerator& wind_gen);

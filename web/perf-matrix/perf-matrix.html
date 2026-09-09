@@ -248,6 +248,7 @@
         Units: <span id="display-units"></span><br>
         <span id="display-atmosphere"></span>
       </p>
+      <p class="results-info">— means a required trajectory did not reach this range within the simulation time limit. Unavailable values are excluded from the color scale.</p>
       
       <h2>Wind Drift (<span id="drift-units">MRAD</span>)</h2>
       <p style="text-align: center; color: #666; font-size: 0.9em; margin-bottom: 10px;">
@@ -347,7 +348,7 @@
             <strong>Final Velocity:</strong> Remaining velocity at target range in fps. Higher values (green) are better.<br><br>
             <strong>Final Energy:</strong> Remaining kinetic energy at target range in ft-lbs. Higher values (green) are better.<br><br>
             <strong>MV Sensitivity:</strong> Shows the drop difference between MV ±0.5% (1% total spread). Lower values (green) mean the load is less sensitive to velocity variations, making it more forgiving of inconsistent ammunition.<br><br>
-            Each row represents a different BC, and each column a different MV. Color is scaled <em>independently within each grid</em> (green = best, red = worst for that metric), so the same color in two different grids is not comparable.
+            Each row represents a different BC, and each column a different MV. Color is scaled <em>independently within each grid</em> (green = best, red = worst for that metric), so the same color in two different grids is not comparable. A dash (—) means a required trajectory did not reach the range within the simulation time limit; these cells are excluded from the color scale.
           </div>
         </div>
 
@@ -374,4 +375,3 @@
   </div>
 </body>
 </html>
-

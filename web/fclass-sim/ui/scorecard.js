@@ -213,9 +213,9 @@ export class Scorecard
     html += `<div class="param-item"><span class="param-label">MV SD:</span> <span class="param-value">${esc(this.matchParams.mvSd)} fps</span></div>`;
     html += `<div class="param-item"><span class="param-label">Rifle Accuracy:</span> <span class="param-value">${esc(this.matchParams.rifleAccuracy)} MOA</span></div>`;
     html += `<div class="param-item"><span class="param-label">Bullet:</span> <span class="param-value">${esc(this.matchParams.diameter)}" / ${esc(this.matchParams.weight)}gr / ${esc(this.matchParams.length)}"</span></div>`;
-    if (this.matchParams.twist > 0)
+    if (this.matchParams.twist !== 0 && Number.isFinite(this.matchParams.twist))
     {
-      html += `<div class="param-item"><span class="param-label">Twist:</span> <span class="param-value">1:${esc(this.matchParams.twist)}"</span></div>`;
+      html += `<div class="param-item"><span class="param-label">Twist:</span> <span class="param-value">1:${esc(Math.abs(this.matchParams.twist))}" ${this.matchParams.twist < 0 ? 'LH' : 'RH'}</span></div>`;
     }
     html += '</div></div>';
     return html;
