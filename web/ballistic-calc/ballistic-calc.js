@@ -210,8 +210,13 @@ function calculateTrajectory()
     // Extract trajectory points at specified intervals
     const trajectory = [];
 
-    for (let range = 0; range <= maxRange; range += step)
+    // Count rows in the entered yards: the converted meters are single precision, and
+    // accumulating them could overshoot maxRange and drop the last row.
+    const stepYards = parseFloat(document.getElementById('step').value);
+    const lastRow = Math.floor(parseFloat(document.getElementById('maxRange').value) / stepYards + 1e-9);
+    for (let i = 0; i <= lastRow; i++)
     {
+      const range = Math.min(btk.Conversions.yardsToMeters(i * stepYards), maxRange);
       const point = trajectoryObj.atDistance(range);
       if (!point)
       {
