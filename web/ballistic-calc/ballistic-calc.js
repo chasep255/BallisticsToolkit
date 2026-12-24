@@ -90,7 +90,17 @@ function calculateTrajectory()
   for (const id of numericFields)
   {
     const value = parseFloat(document.getElementById(id).value);
-    if (!Number.isFinite(value) || (value < 0 && !allowNegative.has(id)))
+    if (!Number.isFinite(value))
+    {
+      showError(`Invalid input for "${id}". Please enter a number.`);
+      return;
+    }
+    if (id === 'windDirection' && (value < 1 || value > 12))
+    {
+      showError('Wind direction must be between 1 and 12 o\'clock.');
+      return;
+    }
+    if (value < 0 && !allowNegative.has(id))
     {
       showError(`Invalid input for "${id}". Please enter a number.`);
       return;
@@ -98,6 +108,11 @@ function calculateTrajectory()
     if (positiveFields.has(id) && value <= 0)
     {
       showError(`"${id}" must be greater than zero.`);
+      return;
+    }
+    if (id === 'twistRate' && value === 0)
+    {
+      showError('Twist rate cannot be zero. Use a positive value for right-hand twist or a negative value for left-hand twist.');
       return;
     }
   }
@@ -214,6 +229,7 @@ function calculateTrajectory()
     // accumulating them could overshoot maxRange and drop the last row.
     const stepYards = parseFloat(document.getElementById('step').value);
     const lastRow = Math.floor(parseFloat(document.getElementById('maxRange').value) / stepYards + 1e-9);
+    let missingRows = 0;
     for (let i = 0; i <= lastRow; i++)
     {
       const range = Math.min(btk.Conversions.yardsToMeters(i * stepYards), maxRange);
@@ -221,6 +237,7 @@ function calculateTrajectory()
       if (!point)
       {
         console.warn(`Failed to get trajectory point at range ${range}m`);
+        missingRows++;
         continue;
       }
       let state;
@@ -263,6 +280,15 @@ function calculateTrajectory()
         point.delete();
       }
     }
+
+    if (trajectory.length === 0)
+    {
+      showError('No trajectory data could be calculated for the requested range.');
+      return;
+    }
+    const trajectoryWarning = missingRows > 0
+      ? `Warning: ${missingRows} row(s) could not be computed (the trajectory did not reach the requested range). Reduce the max range and try again.`
+      : '';
 
     // Get atmospheric data before deleting the atmosphere object
     const airDensity = atmosphere.getAirDensity();
@@ -313,7 +339,7 @@ function calculateTrajectory()
     };
 
     // Display results
-    displayResults(trajectory, airDensity, pressure, speedOfSound, tempKelvin, sectionalDensity, spinRateRpm, enableSpinEffects, millerStabilityFactor, millerStabilityFactorBase, inputParams);
+    displayResults(trajectory, airDensity, pressure, speedOfSound, tempKelvin, sectionalDensity, spinRateRpm, enableSpinEffects, millerStabilityFactor, millerStabilityFactorBase, inputParams, trajectoryWarning);
 
   }
   catch (error)
@@ -328,7 +354,7 @@ function calculateTrajectory()
   }
 }
 
-function displayResults(trajectory, airDensity, pressure, speedOfSound, tempKelvin, sectionalDensity, spinRateRpm, enableSpinEffects, millerStabilityFactor, millerStabilityFactorBase, inputParams)
+function displayResults(trajectory, airDensity, pressure, speedOfSound, tempKelvin, sectionalDensity, spinRateRpm, enableSpinEffects, millerStabilityFactor, millerStabilityFactorBase, inputParams, trajectoryWarning = '')
 {
   const tableBody = document.getElementById('trajectoryTable').getElementsByTagName('tbody')[0];
   tableBody.innerHTML = '';
@@ -364,7 +390,12 @@ function displayResults(trajectory, airDensity, pressure, speedOfSound, tempKelv
   infoHTML += `• <strong>Shooting:</strong> MV ${inputParams.muzzleVelocity.toFixed(0)} fps, Zero ${inputParams.zeroRange.toFixed(0)} yd, Scope Height ${inputParams.scopeHeight.toFixed(1)}"<br>`;
   infoHTML += `• <strong>Environment:</strong> ${inputParams.temperature.toFixed(0)}°F, ${inputParams.humidity.toFixed(0)}% RH, ${inputParams.altitude.toFixed(0)} ft altitude<br>`;
   infoHTML += `• <strong>Wind:</strong> ${inputParams.windSpeed.toFixed(0)} mph ${windDirDesc}<br>`;
-  infoHTML += `• <strong>Trajectory:</strong> Max Range ${inputParams.maxRange.toFixed(0)} yd, Step ${inputParams.step.toFixed(0)} yd, Units ${inputParams.angleUnits.toUpperCase()}<br><br>`;
+  infoHTML += `• <strong>Trajectory:</strong> Max Range ${inputParams.maxRange.toFixed(0)} yd, Step ${inputParams.step.toFixed(0)} yd, Units ${inputParams.angleUnits.toUpperCase()}<br>`;
+  if (trajectoryWarning)
+  {
+    infoHTML += `<span style="color: #d32f2f;"><strong>${trajectoryWarning}</strong></span><br>`;
+  }
+  infoHTML += `<br>`;
   
   infoHTML += `<strong>Disclaimer:</strong> Ballistics calculations are an approximation and may contain errors. They do not model all real-world factors (rifle/ammunition variation, sighting system details, local atmosphere, wind gradients, shooter inputs, etc.). Do not rely on these results for any purpose where incorrect data could be hazardous.<br><br>`;
 
@@ -456,6 +487,14 @@ function printResults()
 
   // Create a new window for printing
   const printWindow = window.open('', '_blank');
+  if (!printWindow)
+  {
+    const errorDiv = document.getElementById('error');
+    errorDiv.textContent = 'Unable to open the print view. Please allow pop-ups for this page and try again.';
+    errorDiv.style.display = 'block';
+    return;
+  }
+  hideError();
   printWindow.document.write(`
     <html>
       <head>

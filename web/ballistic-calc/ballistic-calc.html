@@ -255,16 +255,15 @@
                     <h3>Displayed Information</h3>
                     <div class="param-help">
                         <strong>Atmospheric Conditions:</strong> The calculator displays calculated atmospheric properties used in the simulation:<br>
-                        • <strong>Air Density:</strong> Shows in lb/ft³ and kg/m³. Affects drag and bullet deceleration.<br>
-                        • <strong>Pressure:</strong> Shows in inHg and Pa. Calculated from altitude using the ISA power-law barometric formula (standard atmospheric pressure decreases with altitude).<br>
-                        • <strong>Speed of Sound:</strong> Shows in fps and m/s. Useful for understanding supersonic/subsonic transitions.<br>
+                        • <strong>Air Density:</strong> Shows in lb/ft³. Affects drag and bullet deceleration.<br>
+                        • <strong>Pressure:</strong> Shows in inHg. Calculated from altitude using the ISA power-law barometric formula (standard atmospheric pressure decreases with altitude).<br>
+                        • <strong>Speed of Sound:</strong> Shows in fps. Useful for understanding supersonic/subsonic transitions.<br>
                         • <strong>Temperature:</strong> Shows in °F. Confirms the input temperature value.<br><br>
                         <strong>Bullet Properties:</strong> Displays calculated bullet characteristics:<br>
                         • <strong>Sectional Density:</strong> Weight divided by diameter squared, shown in lb/in². Higher values indicate better penetration potential.<br>
                         • <strong>Spin Rate:</strong> Bullet rotation rate in RPM, calculated from muzzle velocity and barrel twist rate. Displayed regardless of whether spin effects are enabled in the simulation.<br><br>
                         <strong>Miller Twist Rule:</strong> Calculates bullet stability using the Miller stability factor (SG):<br>
                         • <strong>Stability Factor (SG):</strong> Indicates bullet stability. Two values are shown: <em>base</em> (standard sea-level conditions) and <em>corrected</em> (adjusted for your muzzle velocity and air density). Values below 1.0 are unstable (red), 1.0-1.5 is marginal stability (orange), and 1.5+ is good stability (green); the rating uses the corrected value.<br>
-                        • <strong>Ideal Twist Rate:</strong> For stable bullets (SG ≥ 1.5), shows the twist rate that would produce the current SG value. For unstable/marginal bullets, shows the minimum twist rate needed for SG = 1.5 (good stability).<br>
                         • The Miller formula accounts for bullet weight, diameter, length, and twist rate. The corrected SG further adjusts for muzzle velocity and air density, and is the same SG that drives the spin-drift and crosswind-jump model.
                     </div>
                 </div>
