@@ -778,9 +778,12 @@ function setupUI()
       wind.delete();
       wind = null;
     }
-    // Define the sampling area (yards)
-    const minCorner = new btk.Vector3D(0.0, -100.0, 0.0);
-    const maxCorner = new btk.Vector3D(1000.0, 100.0, 0.0);
+    // Sampling area in BTK coordinates (X = crossrange, Y = up, Z = -downrange, meters):
+    // ±100 yd crossrange and 0–1000 yd downrange.
+    const crossrange = btk.Conversions.yardsToMeters(100.0);
+    const downrange = btk.Conversions.yardsToMeters(1000.0);
+    const minCorner = new btk.Vector3D(-crossrange, 0.0, -downrange);
+    const maxCorner = new btk.Vector3D(crossrange, 0.0, 0.0);
     try
     {
       wind = btk.WindPresets.getPreset(state.preset, minCorner, maxCorner);

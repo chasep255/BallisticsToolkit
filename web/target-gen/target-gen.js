@@ -319,6 +319,7 @@ function onRingFieldChange(e)
   {
     rings[idx][field] = e.target.value;
   }
+  setCustomMode();
   saveRings();
   updatePreview();
 }
@@ -328,6 +329,7 @@ function setCustomMode()
   presetSelect.value = 'Custom';
   currentPresetName = '';
   currentPresetDesc = '';
+  SettingsCookies.saveAll();
 }
 
 function onRemoveRing(e)

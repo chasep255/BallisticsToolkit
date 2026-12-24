@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Wind Generator | Ballistics Toolkit</title>
-  <meta name="description" content="Real-time wind visualization with multi-octave curl noise and per-component advection. Visualize wind patterns and atmospheric effects for precision shooting.">
+  <meta name="description" content="Real-time wind visualization with multi-octave curl noise and global advection. Visualize wind patterns and atmospheric effects for precision shooting.">
   <meta name="keywords" content="wind generator, wind visualization, curl noise, simplex noise, turbulence modeling, atmospheric effects, wind flags">
   <link rel="canonical" href="https://www.ballisticstoolkit.com/wind-gen/wind-gen.html">
   
@@ -12,14 +12,14 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://www.ballisticstoolkit.com/wind-gen/wind-gen.html">
   <meta property="og:title" content="Wind Generator">
-  <meta property="og:description" content="Real-time wind visualization with multi-octave curl noise and per-component advection. Visualize wind patterns and atmospheric effects for precision shooting.">
+  <meta property="og:description" content="Real-time wind visualization with multi-octave curl noise and global advection. Visualize wind patterns and atmospheric effects for precision shooting.">
   <meta property="og:image" content="https://www.ballisticstoolkit.com/images/ballistics-toolkit-logo.png">
   
   <!-- Twitter -->
   <meta property="twitter:card" content="summary_large_image">
   <meta property="twitter:url" content="https://www.ballisticstoolkit.com/wind-gen/wind-gen.html">
   <meta property="twitter:title" content="Wind Generator">
-  <meta property="twitter:description" content="Real-time wind visualization with multi-octave curl noise and per-component advection. Visualize wind patterns and atmospheric effects for precision shooting.">
+  <meta property="twitter:description" content="Real-time wind visualization with multi-octave curl noise and global advection. Visualize wind patterns and atmospheric effects for precision shooting.">
   <meta property="twitter:image" content="https://www.ballisticstoolkit.com/images/ballistics-toolkit-logo.png">
   
   <link rel="icon" type="image/x-icon" href="../images/ballistics-toolkit-favicon.ico">
@@ -32,7 +32,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "Wind Generator",
-    "description": "Real-time wind visualization with multi-octave curl noise and per-component advection",
+    "description": "Real-time wind visualization with multi-octave curl noise and global advection",
     "url": "https://www.ballisticstoolkit.com/wind-gen/wind-gen.html",
     "applicationCategory": "UtilitiesApplication",
     "operatingSystem": "Web Browser",
@@ -196,7 +196,11 @@
             <strong>Calm:</strong> Light winds with smooth, gentle variations<br><br>
             <strong>Moderate:</strong> Moderate wind speeds with smooth patterns<br><br>
             <strong>Strong:</strong> Strong winds with consistent flow<br><br>
-            <strong>Extra Strong:</strong> Very strong winds for challenging conditions
+            <strong>Extra Strong:</strong> Very strong winds for challenging conditions<br><br>
+            <strong>Switchy:</strong> Shifting winds with a shorter temporal scale<br><br>
+            <strong>Turbulent:</strong> Multi-scale turbulence with a gustier finest layer<br><br>
+            <strong>Shear:</strong> Downrange shear with tighter variation along the range than across it<br><br>
+            <strong>Gusty:</strong> Gated layers that alternate quiet periods and stronger gusts
           </div>
         </div>
         
@@ -205,7 +209,7 @@
           <div class="param-help">
             <strong>Preset:</strong> Select from different wind patterns, each with unique characteristics for different shooting conditions. The preset determines component strengths, spatial/temporal scales, and exponent values.<br><br>
             <strong>Time Speed:</strong> Simulation speed multiplier (0.1x-20x). Controls how fast time advances in the simulation. 1.0x = real-time, higher values speed up time evolution. Useful for observing long-term patterns quickly.<br><br>
-            <strong>Color Threshold:</strong> Wind speed (mph) at which arrows turn red in the visualization. All arrows below this threshold show as blue/green, above it they transition to red. Adjust to highlight different wind speed ranges.<br><br>
+            <strong>Color Threshold:</strong> Wind speed (mph) at which the colored squares turn red in the visualization. Squares ramp from blue at 0 mph through purple toward red at the threshold and above. Adjust to highlight different wind speed ranges.<br><br>
             <strong>Restart:</strong> Reset the wind simulation to time zero and regenerate the field. Each restart uses the same preset parameters but produces different patterns due to randomized noise seeds.<br><br>
             <strong>Reset to Defaults:</strong> Restore the Preset, Time Speed, and Color Threshold controls to their default values.
           </div>
@@ -225,7 +229,7 @@
           <h3>Top Stats</h3>
           <div class="param-help">
             <strong>Active Components:</strong> Number of wind components in the current preset. Each component adds a layer of variation at different spatial and temporal scales.<br><br>
-            <strong>Min/Max/Avg Speed:</strong> Statistics computed across the entire visible wind field. Updates in real-time as the field evolves. These values help you understand the overall wind conditions.<br><br>
+            <strong>Min/Max/Avg Speed:</strong> Cumulative statistics over all samples collected from the visible wind field since the last reset/restart. Updates in real-time as the field evolves.<br><br>
             <strong>Advection Multiplier:</strong> Scales how fast the wind pattern drifts across the range, relative to the mean wind that carries it (loosely following Taylor's frozen-turbulence hypothesis). Set by the preset. It is greater than 1 without changing the instantaneous wind speeds; the rough rationale is that eddies are tall and may be carried by the faster wind higher up, so the pattern can drift downrange somewhat faster than the wind near the deck. In practice it is mainly a tuning knob.<br><br>
             <strong>Simulation Time:</strong> Elapsed simulation time in seconds, advancing according to the Time Speed multiplier.<br><br>
             <strong>Global Advection Offset (yards):</strong> Cumulative distance the entire wind field has drifted from its origin due to advection.<br><br>
@@ -238,7 +242,7 @@
           <div class="param-help">
             Each row represents one wind component, ordered from largest to smallest spatial scale (Component 0 = largest, highest indices = smallest). Multiple components combine to create simulated, multi-scale wind patterns.<br><br>
             <strong>Field:</strong> Component name ("Component N") or "Composite" showing the combined effect of all components.<br><br>
-            <strong>Min/Max/Avg Speed (mph):</strong> Wind speed statistics computed for this component alone (or composite) across the visible field. Useful for understanding each component's contribution.<br><br>
+            <strong>Min/Max/Avg Speed (mph):</strong> Cumulative wind speed statistics for this component alone (or composite) over samples collected since the last reset/restart. Useful for understanding each component's contribution.<br><br>
             <strong>Strength (mph):</strong> Wind speed multiplier applied after RMS normalization and exponent reshaping. The result is then optionally passed through the sigmoid gate (whose threshold scales with strength) and clipped at 2× strength. This is the primary control for component intensity.<br><br>
             <strong>Downrange/Crossrange Scale (yards):</strong> Spatial correlation lengths. Larger values mean the wind changes more slowly across distance. A 10,000-yard scale varies slowly over the entire 1000-yard range, while a 500-yard scale creates noticeable local variation. These control the "wavelength" of spatial patterns.<br><br>
             <strong>Temporal Scale (min):</strong> How quickly this component evolves over time. Larger values (e.g., 10–20 min) mean slow, gradual changes. Smaller values (e.g., 0.5–1 min) create rapid temporal variation. Controls the period of temporal oscillations.<br><br>
@@ -259,7 +263,7 @@
             <strong>Curl Noise:</strong> The curl operator produces divergence-free (incompressible) 2D vector fields, which naturally look like swirling wind patterns. However, post-processing (normalization, exponent, gating, clipping) breaks this property in the final field. Simplex noise provides smooth, continuous sampling over space and time without aliasing artifacts common in other noise functions.<br><br>
             <strong>Components:</strong> Presets use multiple components (2–3+) with different spatial and temporal scales to create layered wind patterns. Lower component indices are larger-scale; higher indices add smaller-scale variation. Each component's strength controls its magnitude, the exponent parameter reshapes the magnitude distribution (low exponent = steadier, high exponent = gustier/high-contrast), and some components use sigmoid gating to create threshold-based behavior (quiet below threshold, active above).<br><br>
             <strong>Rendering:</strong> Uses Three.js with instanced meshes (colored squares for speed, white triangles for direction) for efficient rendering of hundreds of wind indicators at 60 FPS. Squares change color to show wind speed, while triangles rotate to show wind direction.<br><br>
-        <strong>Histogram:</strong> Click the histogram button for any component or the composite wind field to view a cumulative distribution of wind speeds. The histogram accumulates data continuously as the visualization updates (similar to min/max/avg stats), using 0.01 mph bins. The histogram shows all samples collected since the last reset, providing a comprehensive view of the wind speed distribution across the visible range (1000 yards downrange, 200 yards crossrange).
+        <strong>Histogram:</strong> Click the histogram button for any component or the composite wind field to view a frequency histogram (counts per wind-speed bin) of accumulated samples. The histogram accumulates data continuously as the visualization updates (similar to min/max/avg stats), using 0.01 mph bins, and shows all samples collected since the last reset.
           </div>
         </div>
         

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>F-Class Simulator | Ballistics Toolkit</title>
-  <meta name="description" content="Interactive F-Class shooting simulator with ballistics simulation (including spin effects), wind reading (mirage and flags), 3D visualization, and match-style scoring. Practice long-range precision shooting at standard F-Class distances (300-1000 yards) with correct targets and scoring.">
+  <meta name="description" content="Interactive F-Class shooting simulator with ballistics simulation (including spin effects), wind reading (mirage and flags), 3D visualization, and match-style scoring. Practice long-range precision shooting at standard F-Class distances (300-1000 yards), plus 1200-yard and fictional 1-mile options.">
   <meta name="keywords" content="F-Class simulator, shooting simulator, long range shooting, 3D shooting game, ballistics simulation, wind reading, mirage effect, spin drift, crosswind jump, match scoring">
   <link rel="canonical" href="https://www.ballisticstoolkit.com/fclass-sim/fclass-sim.html">
   
@@ -12,14 +12,14 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://www.ballisticstoolkit.com/fclass-sim/fclass-sim.html">
   <meta property="og:title" content="F-Class Simulator">
-  <meta property="og:description" content="Interactive F-Class shooting simulator with ballistics simulation (including spin effects), wind reading (mirage and flags), 3D visualization, and match-style scoring. Practice long-range precision shooting at standard F-Class distances (300-1000 yards).">
+  <meta property="og:description" content="Interactive F-Class shooting simulator with ballistics simulation (including spin effects), wind reading (mirage and flags), 3D visualization, and match-style scoring. Practice long-range precision shooting at standard F-Class distances (300-1000 yards), plus 1200-yard and fictional 1-mile options.">
   <meta property="og:image" content="https://www.ballisticstoolkit.com/images/ballistics-toolkit-logo.png">
   
   <!-- Twitter -->
   <meta property="twitter:card" content="summary_large_image">
   <meta property="twitter:url" content="https://www.ballisticstoolkit.com/fclass-sim/fclass-sim.html">
   <meta property="twitter:title" content="F-Class Simulator">
-  <meta property="twitter:description" content="Interactive F-Class shooting simulator with ballistics simulation (including spin effects), wind reading (mirage and flags), 3D visualization, and match-style scoring. Practice long-range precision shooting at standard F-Class distances (300-1000 yards).">
+  <meta property="twitter:description" content="Interactive F-Class shooting simulator with ballistics simulation (including spin effects), wind reading (mirage and flags), 3D visualization, and match-style scoring. Practice long-range precision shooting at standard F-Class distances (300-1000 yards), plus 1200-yard and fictional 1-mile options.">
   <meta property="twitter:image" content="https://www.ballisticstoolkit.com/images/ballistics-toolkit-logo.png">
   
   <link rel="icon" type="image/x-icon" href="../images/ballistics-toolkit-favicon.ico">
@@ -212,7 +212,7 @@
             - The viewer can open the <strong>Scorecard</strong> on their end. Signaling goes through the free PeerJS broker; video, audio, and controls are peer-to-peer once connected<br><br>
             <strong>Will it connect?</strong> Sometimes, there is no guarantee. Remote Play uses WebRTC with <strong>STUN only</strong> (no <strong>TURN relay</strong>). That means we only try a direct path between your machines. It often works on ordinary home Wi‑Fi, but success depends on both networks cooperating: strict NAT, corporate firewalls, <strong>VPNs</strong>, and <strong>cellular/mobile data</strong> frequently block or break the link, and we have nothing to fall back on. If it fails or drops, both players should try home Wi‑Fi with VPN off; if it still won't connect, Remote Play may simply not work on those networks.<br><br>
             <strong>Reconnecting:</strong> if the player drops, your match keeps running, they reopen the same invite link to try again.<br><br>
-            <strong>Pair Fire:</strong> the host plays Player 1 (left) and the viewer plays Player 2 (right). Controls are active only for whoever's turn it is, and the viewer gets their own <em>Go For Record</em> button on their turn. If <em>Player 2 Is</em> set to an AI, the remote client plays the human side against the AI, firing on the human's turn just like a solo string&#8209;fire match.<br><br>
+            <strong>Pair Fire:</strong> the host plays Player 1 (left) and the viewer plays Player 2 (right). Controls are active only for whoever's turn it is, and the viewer gets their own <em>Go For Record</em> button whenever they still have sighters to skip (even during the other player's turn). If <em>Player 2 Is</em> set to an AI, the remote client plays the human side against the AI, firing on the human's turn just like a solo string&#8209;fire match.<br><br>
             <strong>Audio &amp; quality:</strong> game audio (gunshots, wind, scope clicks) streams too, the viewer clicks <em>Enable sound</em> to hear it (browsers block autoplay audio until then). Video sharpness depends on the host's render resolution (window size + graphics preset) and the connection bandwidth.
           </div>
         </div>
@@ -222,7 +222,7 @@
           <div class="param-help">
             <strong>Presets:</strong><br>
             - <strong>Low:</strong> Best performance - shadows disabled, reduced object counts, no antialiasing<br>
-            - <strong>Medium:</strong> Balanced quality/performance - soft shadows, full object counts, antialiasing enabled<br>
+            - <strong>Medium:</strong> Balanced quality/performance - soft shadows, reduced object counts vs. High, antialiasing enabled<br>
             - <strong>High:</strong> Best quality - variance shadow maps, maximum detail, highest quality shadows<br><br>
             
             <strong>Settings Controlled:</strong><br>
@@ -294,7 +294,7 @@
             - Each player keeps their own rifle and spotting scope (aim / dial / zoom) across turns<br>
             - Tiebreak: highest total, then most Xs, then sudden death (one alternating shot each; an X beats a non-X 10; repeats until broken)<br><br>
 
-            <strong>Pair Fire vs AI:</strong> set <em>Player 2 Is</em> to an AI level to duel the computer on the shared target. You keep your sight picture during its turn and watch its shot land. The levels differ in how they read and manage the wind; all of them fire through the same rifle dispersion you do (no artificial wobble), and hold for both wind drift and crosswind jump. Each reads the flags as a lagged average (so it trails switches) and then <em>chases</em>: after each shot it folds a fraction of where the shot landed into a correction for the next, the way you work off the spotter, which over-corrects when the condition has already moved. <em>Easy</em> reads poorly and over-chases, swinging around the wind; <em>Medium</em> is decent; <em>Hard</em> reads accurately, weights the near flags more (they steer the bullet for the rest of its flight), makes small measured corrections, and waits for its condition, though a fast switch or a blown read still catches it now and then. The AI takes a realistic, skill-based pause before each shot (within any Time/Turn limit). Over Remote Play the remote client plays the human side against the AI.<br><br>
+            <strong>Pair Fire vs AI:</strong> set <em>Player 2 Is</em> to an AI level to duel the computer on the shared target. You keep your sight picture during its turn and watch its shot land. The levels differ in how they read and manage the wind; all of them fire through the same rifle dispersion you do (no artificial wobble), and hold for both wind drift and crosswind jump. Each reads the flags as a lagged average (so it trails switches) and then <em>chases</em>: after each shot it folds a fraction of where the shot landed into a correction for the next, the way you work off the spotter, which over-corrects when the condition has already moved. <em>Easy</em> takes a flat average and over-chases, swinging around the wind; <em>Medium</em> and <em>Hard</em> both weight the near flags more (they steer the bullet for the rest of its flight), with <em>Medium</em> reading less accurately and chasing harder while <em>Hard</em> reads accurately and makes small measured corrections, though a fast switch or a blown read still catches it now and then. Every level takes a uniform 1–3 second pause before each shot, shortened when a turn clock is running low. Over Remote Play the remote client plays the human side against the AI.<br><br>
 
             <strong>Both modes:</strong> the rifle is disabled while the target is down (changing/marking).
           </div>

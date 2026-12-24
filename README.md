@@ -30,11 +30,11 @@ Client-side web-based ballistics calculator and simulation suite for long-range 
 
 ### 🎯 Target Simulator
 - **Monte Carlo Simulation** - Statistical analysis of shooting precision
-- **Target Library** - 17 competitive targets to choose from
+- **Target Library** - 17 standard competitive targets plus a fictional 1-mile F-Class target
 - **Realistic Variability** - Muzzle velocity, wind, and rifle accuracy modeling
 - **Spin Effects** - Spin drift and crosswind jump included in analysis
 - **Interactive Visualization** - Zoom, pan, and detailed shot impact display
-- **Match Scoring** - Competitive scoring with X-counts, line breaking, and group size analysis
+- **Match Scoring** - Competitive scoring with X-counts, line breaking, and match statistics
 
 ### 🎲 Hit Simulator
 - **Monte Carlo Simulation** - Run up to 50,000 shots against custom target shapes
@@ -46,13 +46,13 @@ Client-side web-based ballistics calculator and simulation suite for long-range 
 ### 🌬️ Wind Generator
 - **Real-time Wind Visualization** - Interactive 2D wind field visualization showing wind speed and direction across the range
 - **Procedural Wind Patterns** - Multi-octave curl noise generates swirling wind patterns that evolve over time
-- **Wind Presets** - Zero, Dead, Calm, Moderate, Strong, Extra Strong
+- **Wind Presets** - Zero, Dead, Calm, Moderate, Strong, Extra Strong, Switchy, Turbulent, Gusty, Shear
 - **Adjustable Time Speed** - Speed up or slow down simulation time to observe wind patterns
 
 ### 🎮 F-Class Simulator
 - **Two Match Modes** - String Fire (configurable matches, shots per match, and minutes per match; defaults 3 × 20 shots × 20 min aggregate) and Pair Fire (two players alternating on one rifle/target)
 - **Pair Fire** - Per-turn timer (or unlimited), per-player sighters and configurable record shots, per-shooter scope persistence, dual HUD with active-shooter highlight, and X-count → sudden-death tiebreak
-- **AI Opponent (Pair Fire)** - Set Player 2 to an AI to duel the computer on the shared target. Each level differs in how it reads and manages the wind. It reads the flags as a lagged average (so it trails switches), holds for both wind drift and crosswind jump, and then chases: after each shot it folds a fraction of where the shot landed into a correction for the next, the way you work off the spotter, which over-corrects when the condition has already moved. Easy reads poorly and over-chases, so it swings around chasing the wind; Medium is decent; Hard reads accurately, weights the near flags by time-of-flight, makes small measured corrections, and waits for its condition, though a fast switch still catches it now and then. All levels fire through the same rifle dispersion you do (no extra wobble) and take a realistic skill-based pause before each shot; you keep your sight picture and watch its shot land
+- **AI Opponent (Pair Fire)** - Set Player 2 to an AI to duel the computer on the shared target. Each level differs in how it reads and manages the wind. It reads the flags as a lagged average (so it trails switches), holds for both wind drift and crosswind jump, and then chases: after each shot it folds a fraction of where the shot landed into a correction for the next, the way you work off the spotter, which over-corrects when the condition has already moved. Easy takes a flat average and over-chases, so it swings around chasing the wind; Medium and Hard both weight the near flags by time-of-flight, with Medium reading less accurately and chasing harder while Hard makes small measured corrections, though a fast switch or a blown read still catches it now and then. All levels fire through the same rifle dispersion you do (no extra wobble) and take a uniform 1–3 second pause before each shot, shortened when a turn clock is running low; you keep your sight picture and watch its shot land
 - **Dual Scopes** - Spotting scope for wind reading, rifle scope for aiming
 - **Wind Reading** - Heat mirage effect responds to wind speed and direction; reactive 3D wind markers (selectable wind flags or wind socks) at multiple distances
 - **Advanced Wind Simulation** - Multi‑octave curl noise with advection and multiple presets (see Wind Generator)
@@ -74,9 +74,9 @@ Client-side web-based ballistics calculator and simulation suite for long-range 
 - **Audio Feedback** - Shot sounds play immediately; impact sounds (ping) play with distance-based delay and volume attenuation.
 
 ### 🖨️ Target Generator
-- **Competition Presets** - 17 standard competition target configurations (SR, MR, LR, F-Class, and IBS Benchrest) with correct ring diameters
+- **Competition Presets** - 17 standard competition target configurations (SR, MR, LR, F-Class, and IBS Benchrest) with correct ring diameters, plus a fictional 1-mile F-Class target
 - **Ring Editor** - Customize ring labels, diameters, fill colors, and line colors; add or remove rings for fully custom targets
-- **Tiling Layouts** - Print 1, 2, 4, or 6 targets per page with automatic centering and clipping
+- **Tiling Layouts** - Configurable columns × rows layouts (up to 20 × 20) with automatic centering and clipping
 - **1:1 Scale** - Rings are generated at their actual physical dimensions and print true-to-size at 100% (Actual Size); uses browser print with 300 DPI rendering. Verify with a ruler before use
 - **Print Options** - Paper size (Letter, Legal, Tabloid, A4, A3, custom), orientation, margins, ring labels, target info, label colors, ring line thickness
 
@@ -136,7 +136,7 @@ Run the Monte Carlo simulation and view hit probability, group spreads, extreme 
 ### F-Class Simulator
 Visit the [F-Class Simulator](https://www.ballisticstoolkit.com/fclass-sim/fclass-sim.html) for an interactive match experience:
 
-1. **Match Setup** - Select distance (300–1000 yds) and wind preset
+1. **Match Setup** - Select distance (300–1000 yds, plus 1200 yds and a fictional 1 mile) and wind preset
 2. **Bullet Parameters** - BC (G7 recommended), muzzle velocity, diameter (inches), weight (grains), length (inches), twist rate (inches per turn), rifle accuracy
 3. **Controls** - Spotting scope: WASD/EQ keys; rifle scope: arrow keys/±; shoot with spacebar
 4. **Match Mode** - String Fire or Pair Fire (set in the parameter bar)
@@ -159,9 +159,9 @@ Shoot reactive steel targets with physics-based ballistics, dust effects, and au
 ### 🖨️ Target Generator
 Visit the [Target Generator](https://www.ballisticstoolkit.com/target-gen/target-gen.html) to create printable targets:
 
-1. **Target Selection** - 17 competition target presets (SR, MR, LR, F-Class, and IBS Benchrest) or fully custom ring definitions
+1. **Target Selection** - 17 standard competition target presets (SR, MR, LR, F-Class, and IBS Benchrest), a fictional 1-mile F-Class target, or fully custom ring definitions
 2. **Ring Editor** - Edit ring diameters, fill colors, and line colors; add or remove rings
-3. **Print Settings** - Paper size (Letter, Legal, Tabloid, A4, A3, custom), orientation, margins, tiling layouts (1-up, 2-up, 4-up, 6-up)
+3. **Print Settings** - Paper size (Letter, Legal, Tabloid, A4, A3, custom), orientation, margins, configurable columns × rows tiling layouts
 4. **Display Options** - Ring labels, target info text, label/info colors, ring line thickness, custom target label
 
 Generate targets at 1:1 physical scale using browser print (print at 100% / Actual Size to preserve true dimensions; verify with a ruler). Targets larger than the paper are clipped at the page edge. Tiled layouts place multiple targets per page for smaller targets.
