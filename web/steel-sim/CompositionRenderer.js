@@ -1,397 +1,252 @@
 /**
- * CompositionRenderer - Manages composition of 3D scene and overlays
- * 
- * Only this class knows about pixels. Callers use normalized coordinates (-1 to 1)
- * and get back render targets to render into.
- * 
- * Coordinate System:
- * - Normalized coordinates: -1 to 1 (like NDC/OpenGL)
- * - X: -1 (left) to +1 (right), center is 0
- * - Y: -1 (bottom) to +1 (top), center is 0
- * - Full screen: width=2, height=2
+ * CompositionRenderer - puts the scope and the readouts on the page.
+ *
+ * Everything on screen is drawn in one pass: the backdrop, then the scope's glass, reticle
+ * and eyepiece, then the HUD. The scope only needs one offscreen picture, the 3D scene itself.
+ *
+ * Coordinates: Y runs -1 (bottom) to +1 (top), X runs -aspect to +aspect, so a circle is a circle.
  */
 
 import * as THREE from 'three';
-import
-{
-  RenderStats
-}
-from './RenderStats.js';
 
 /**
- * CompositionLayer - Represents a composited layer with its own render target
+ * RoundLayer - a place on the page for one scope. Whatever is added to its group sees the
+ * eyepiece as a circle of radius 1.
  */
-export class CompositionLayer
+export class RoundLayer
 {
-  constructor(compositionRenderer, handle, renderTarget, width, height, pixelWidth, pixelHeight, renderOrder, mesh, material)
+  /**
+   * @param {CompositionRenderer} composition
+   * @param {number} order - First render order. Leave 10 between layers.
+   * @param {number} stencil - Stencil value that marks the inside of this eyepiece
+   */
+  constructor(composition, order, stencil)
   {
-    this._compositionRenderer = compositionRenderer;
-    this.handle = handle;
-    this.renderTarget = renderTarget;
-    this.width = width; // Normalized width
-    this.height = height; // Normalized height
-    this.pixelWidth = pixelWidth; // Pixel width
-    this.pixelHeight = pixelHeight; // Pixel height
-    this.renderOrder = renderOrder;
-    this._mesh = mesh;
-    this._material = material;
+    this.composition = composition;
+    this.order = order;
+    this.stencil = stencil;
+    this.diameter = 1;
+    this.group = new THREE.Group();
+    this.eyepiece = createEyepiece();
+    this.eyepiece.renderOrder = order + 9;
+    this.group.add(this.eyepiece);
+    composition.compositionScene.add(this.group);
   }
 
-  /**
-   * Get the renderer used by this layer (for rendering into render targets)
-   * @returns {THREE.WebGLRenderer}
-   */
   getRenderer()
   {
-    return this._compositionRenderer.renderer;
+    return this.composition.renderer;
   }
 
-  /**
-   * Get the current position of this layer in normalized coordinates
-   * @returns {{x: number, y: number}} Position
-   */
   getPosition()
   {
     return {
-      x: this._mesh.position.x,
-      y: this._mesh.position.y
+      x: this.group.position.x,
+      y: this.group.position.y
     };
   }
 
-  /**
-   * Render a Three.js scene with a camera into this element's render target
-   * @param {THREE.Scene} scene - Scene to render
-   * @param {THREE.Camera} camera - Camera to use
-   * @param {Object} options - Options
-   * @param {boolean} options.clear - Whether to clear before rendering (default true)
-   * @param {THREE.Color|number} options.clearColor - Optional clear color override
-   */
-  render(scene, camera, options = {})
+  /** Size on the page in CSS pixels */
+  getPixels()
   {
-    const
-    {
-      clear = true, clearColor = null
-    } = options;
-    const renderer = this._compositionRenderer.renderer;
-    const prevTarget = renderer.getRenderTarget();
+    return Math.max(16, Math.round(this.diameter / 2 * this.composition.canvasHeight));
+  }
 
-    renderer.setRenderTarget(this.renderTarget);
+  place(x, y, diameter)
+  {
+    this.diameter = diameter;
+    this.group.position.set(x, y, 0);
+    this.group.scale.set(diameter / 2, diameter / 2, 1);
+    this.eyepiece.material.uniforms.uPixel.value = 2 / this.getPixels();
+  }
 
-    if (clear)
+  /** Light the ring of the scope being used */
+  setActive(active)
+  {
+    this.eyepiece.material.uniforms.uActive.value = active ? 1 : 0;
+  }
+
+  dispose()
+  {
+    this.composition.compositionScene?.remove(this.group);
+    this.eyepiece.geometry.dispose();
+    this.eyepiece.material.dispose();
+  }
+}
+
+/** Eyepiece: a rubber edge, a turned metal lip and a knurled focus ring, lit from above */
+function createEyepiece()
+{
+  const mesh = new THREE.Mesh(new THREE.RingGeometry(0.972, 1.20, 96), new THREE.ShaderMaterial(
+  {
+    uniforms:
     {
-      if (clearColor !== null)
+      uPixel:
       {
-        const color = clearColor instanceof THREE.Color ? clearColor : new THREE.Color(clearColor);
-        renderer.setClearColor(color, 1.0);
+        value: 0.003
+      },
+      uActive:
+      {
+        value: 0
       }
-      renderer.clear();
-    }
+    },
+    vertexShader: 'varying vec2 vAt; void main() { vAt = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `
+      varying vec2 vAt;
+      uniform float uPixel, uActive;
+      float band(float r, float a, float b) { return smoothstep(a - uPixel, a + uPixel, r) * (1.0 - smoothstep(b - uPixel, b + uPixel, r)); }
+      void main() {
+        float r = length(vAt);
+        vec2 n = vAt / r;
+        float up = n.y * 0.5 + 0.5;
+        float side = 0.5 + 0.5 * dot(n, normalize(vec2(-0.6, 0.8)));
 
-    const renderStats = this._compositionRenderer.renderStats;
-    if (renderStats)
-    {
-      renderStats.render(renderer, scene, camera, `CompositionLayer.${this.handle}`);
-    }
-    else
-    {
-      renderer.info.reset();
-      renderer.render(scene, camera);
-    }
+        // Rubber edge against the glass
+        vec3 col = vec3(0.020, 0.021, 0.023);
+        // Turned lip: a bright line on the side facing the light, and one opposite where it curls under
+        float lip = band(r, 1.004, 1.020);
+        col = mix(col, vec3(0.09) + vec3(0.42, 0.44, 0.47) * pow(side, 3.0) + 0.10 * pow(1.0 - side, 4.0), lip);
+        // Knurled ring. The teeth fade to their average where they get finer than a pixel
+        float ring = band(r, 1.024, 1.052);
+        float teeth = 180.0;
+        float tooth = 0.5 + 0.5 * sin(atan(n.y, n.x) * teeth);
+        float seen = 1.0 - smoothstep(0.012, 0.03, uPixel);
+        tooth = mix(0.5, tooth, seen);
+        vec3 metal = mix(vec3(0.045, 0.048, 0.052), vec3(0.165, 0.172, 0.185), up) * (0.55 + 0.9 * tooth);
+        col = mix(col, metal, ring);
+        // The scope in use has a thin red line lit around the lip
+        col = mix(col, vec3(0.86, 0.17, 0.12), uActive * band(r, 1.020, 1.0275));
 
-    renderer.setRenderTarget(prevTarget);
-  }
+        float body = 1.0 - smoothstep(1.055 - uPixel, 1.055 + uPixel, r);
+        float shade = 0.62 * exp(-max(r - 1.055, 0.0) * 24.0) * smoothstep(1.20, 1.10, r);
+        shade = max(shade, 0.0);
+        float glow = uActive * 0.22 * exp(-max(r - 1.055, 0.0) * 30.0);
+        vec3 around = vec3(0.55, 0.10, 0.07) * glow / max(shade + glow, 1e-3);
+        gl_FragColor = vec4(mix(around, col, body), max(body, min(shade + glow, 0.8) * (1.0 - body)));
+      }
+    `,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false
+  }));
+  mesh.frustumCulled = false;
+  return mesh;
+}
 
-  /**
-   * Set the texture shown by this element in the composition scene.
-   * This does NOT render into the renderTarget; it simply changes the
-   * texture used by the element's quad that CompositionRenderer draws.
-   * @param {THREE.Texture} texture - Texture to display
-   */
-  setTexture(texture)
+/** Backdrop: dark, with the faint contour lines of a range map */
+function createBackdrop()
+{
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial(
   {
-    this._material.map = texture;
-    this._material.needsUpdate = true;
-  }
+    uniforms:
+    {
+      uAspect:
+      {
+        value: 1
+      }
+    },
+    vertexShader: 'uniform float uAspect; varying vec2 vAt; void main() { vAt = position.xy * vec2(uAspect, 1.0); gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `
+      varying vec2 vAt;
+      void main() {
+        vec2 p = vAt * 1.5 + vec2(3.1, 1.7);
+        float land = sin(p.x * 1.10 + 0.8 * sin(p.y * 0.90)) + sin(p.y * 1.30 + 0.9 * sin(p.x * 0.70 + 1.3)) + 0.45 * sin(p.x * 2.3 - p.y * 1.7) + 0.25 * sin(p.x * 3.9 + p.y * 3.1);
+        float level = land * 5.0;
+        float width = max(fwidth(level), 1e-4);
+        float off = abs(fract(level - 0.5) - 0.5) / width;
+        float heavy = step(abs(fract(floor(level + 0.5) / 5.0)), 0.1);
+        float line = (1.0 - smoothstep(0.4, 1.4, off)) * mix(0.020, 0.040, heavy);
+        float glow = exp(-dot(vAt, vAt) * 0.55);
+        vec3 col = mix(vec3(0.045, 0.051, 0.055), vec3(0.098, 0.108, 0.112), glow);
+        col += line * vec3(0.95, 1.0, 0.92);
+        float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+        gl_FragColor = vec4(col + grain / 255.0, 1.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false
+  }));
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -10;
+  return mesh;
 }
 
 export class CompositionRenderer
 {
   constructor(config)
   {
-    const canvas = config.canvas;
-    this.canvas = canvas;
-    this.canvasWidth = canvas.clientWidth;
-    this.canvasHeight = canvas.clientHeight;
-    this.aspect = this.canvasWidth / this.canvasHeight;
-    // Single pixels→normalized scale so horizontal/vertical feel identical
-    this.pixelToNormScale = 2 / this.canvasHeight;
+    this.canvas = config.canvas;
+    this.layers = [];
+    this.pixelRatioLimit = config.pixelRatioLimit ?? 2;
 
-    // Create renderer without logarithmic depth buffer
     this.renderer = new THREE.WebGLRenderer(
     {
-      canvas,
-      antialias: true
+      canvas: this.canvas,
+      antialias: true,
+      stencil: true,
+      powerPreference: 'high-performance'
     });
-    // Match internal render size to current CSS size, but let CSS
-    // continue to control the displayed size (width: 100%, aspect-ratio).
-    this.renderer.setSize(this.canvasWidth, this.canvasHeight, false);
-    // Use device pixel ratio for crisp rendering on high-DPI displays
-    // On standard displays this is 1, on Retina/high-DPI Android it's typically 2-3
-    this.renderer.setPixelRatio(window.devicePixelRatio);
-    this.renderer.setClearColor(0x3a3d41, 1.0); // Lighter grey background
+    this.renderer.setClearColor(0x0f1113, 1.0);
 
-    // Create composition scene (2D orthographic, aspect-aware)
     this.compositionScene = new THREE.Scene();
-    this.compositionCamera = new THREE.OrthographicCamera(
-      -this.aspect, this.aspect, // left, right
-      1, -1, // top, bottom
-      0, 10
-    );
+    this.compositionCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 10);
     this.compositionCamera.position.z = 5;
 
-    // Track elements by handle
-    this.elements = new Map();
-    this.nextHandle = 1;
+    this.backdrop = createBackdrop();
+    this.compositionScene.add(this.backdrop);
 
     // Render statistics collector (optional, passed from parent)
     this.renderStats = config.renderStats || null;
+
+    // Match the CSS size, but let CSS control the displayed size
+    this.handleResize(this.canvas.clientWidth || this.canvas.width || 800, this.canvas.clientHeight || this.canvas.height || 600);
   }
 
   /**
-   * Get the aspect ratio (canvasWidth / canvasHeight) of the composition
-   * Callers should use this instead of recomputing from the canvas.
+   * Aspect ratio (width / height) of the page. X spans -aspect to +aspect.
    */
   getAspect()
   {
     return this.aspect;
   }
 
-  /**
-   * Get the virtual viewport size in normalized units.
-   * X spans [-aspect, +aspect] → width = 2 * aspect
-   * Y spans [-1, +1]           → height = 2
-   */
-  getVirtualSize()
-  {
-    return {
-      width: 2 * this.aspect,
-      height: 2
-    };
-  }
-
-  /**
-   * Get the pixels-to-normalized scale factor used for both axes.
-   */
-  getPixelToNormScale()
-  {
-    return this.pixelToNormScale;
-  }
-
-  /**
-   * Convert screen/client coordinates to normalized composition coordinates.
-   * X spans [-aspect, +aspect], Y spans [-1, +1].
-   */
+  /** Convert screen/client coordinates to page coordinates */
   screenToNormalized(clientX, clientY)
   {
     const rect = this.canvas.getBoundingClientRect();
-
-    // Screen coords → canvas coords (0..canvasWidth/Height)
-    const canvasX = clientX - rect.left;
-    const canvasY = clientY - rect.top;
-
-    // Canvas coords → normalized coords
-    const normX = (canvasX / this.canvasWidth) * (2 * this.aspect) - this.aspect;
-    const normY = 1 - (canvasY / this.canvasHeight) * 2;
-
     return {
-      x: normX,
-      y: normY
+      x: ((clientX - rect.left) / this.canvasWidth) * (2 * this.aspect) - this.aspect,
+      y: 1 - ((clientY - rect.top) / this.canvasHeight) * 2
     };
   }
 
   /**
-   * Convert mouse movement in pixels to normalized composition deltas.
+   * Convert mouse movement in pixels to page units.
    * This is suitable for pointer-lock style relative input.
    */
   movementToNormalized(deltaPixelsX, deltaPixelsY)
   {
-    const scale = this.pixelToNormScale;
-    const normDx = deltaPixelsX * scale;
-    const normDy = deltaPixelsY * scale;
     return {
-      x: normDx,
-      y: normDy
+      x: deltaPixelsX * this.pixelToNormScale,
+      y: deltaPixelsY * this.pixelToNormScale
     };
   }
 
-  /**
-   * Create a layer in the composition scene
-   * Creates a render target and returns a CompositionLayer instance
-   * 
-   * @param {number} x - X position in normalized coordinates (-1 to 1)
-   * @param {number} y - Y position in normalized coordinates (-1 to 1)
-   * @param {number} width - Width in normalized coordinates (full screen = 2)
-   * @param {number} height - Height in normalized coordinates (full screen = 2)
-   * @param {Object} options - Options
-   * @param {number} options.renderOrder - Render order (lower renders first, default 1)
-   * @param {boolean} options.transparent - Whether the layer should support alpha transparency (default false)
-   * @returns {CompositionLayer} CompositionLayer instance with render target and render method
-   */
-  createElement(x, y, width, height, options = {})
+  /** Make room for a scope. Place it with layer.place(). */
+  createLayer()
   {
-    const
-    {
-      renderOrder = 1,
-        transparent = false,
-        supersampleFactor = 2
-    } = options;
-
-    // Convert normalized size to pixels
-    // Horizontal span is [-aspect, +aspect] => width 2 * aspect
-    const pixelWidth = Math.floor((width / (2 * this.aspect)) * this.canvasWidth);
-    // Vertical span is [-1, +1] => height 2
-    const pixelHeight = Math.floor((height / 2) * this.canvasHeight);
-
-    const renderTarget = new THREE.WebGLRenderTarget(
-      pixelWidth * supersampleFactor,
-      pixelHeight * supersampleFactor,
-      {
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        format: THREE.RGBAFormat,
-        samples: 4, // MSAA
-        stencilBuffer: true
-      }
-    );
-
-    // Create mesh with render target texture (size in normalized coordinates)
-    const geometry = new THREE.PlaneGeometry(width, height);
-    const material = new THREE.MeshBasicMaterial(
-    {
-      map: renderTarget.texture,
-      transparent: transparent,
-      depthTest: false,
-      depthWrite: false,
-      toneMapped: false,
-      side: THREE.FrontSide
-    });
-
-    const mesh = new THREE.Mesh(geometry, material);
-    // Position in normalized space, z based on renderOrder
-    const z = 1 + renderOrder * 0.1;
-    mesh.position.set(x, y, z);
-    mesh.renderOrder = renderOrder;
-    mesh.frustumCulled = false;
-
-    this.compositionScene.add(mesh);
-
-    // Store element with handle and metadata for future resizes
-    const handle = this.nextHandle++;
-    const layer = new CompositionLayer(this, handle, renderTarget, width, height, pixelWidth, pixelHeight, renderOrder, mesh, material);
-
-    this.elements.set(handle,
-    {
-      mesh,
-      geometry,
-      material,
-      renderTarget,
-      width,
-      height,
-      supersampleFactor,
-      layer
-    });
-
-    // Return CompositionLayer instance
+    const layer = new RoundLayer(this, 10 + this.layers.length * 10, this.layers.length + 1);
+    this.layers.push(layer);
     return layer;
   }
 
-  /**
-   * @deprecated Use createElement instead
-   */
-  addElement(x, y, width, height, options = {})
-  {
-    return this.createElement(x, y, width, height, options);
-  }
-
-  /**
-   * Reposition an element in the composition
-   * @param {CompositionLayer|number} layerOrHandle - CompositionLayer instance or handle
-   * @param {number} x - New normalized X position
-   * @param {number} y - New normalized Y position
-   */
-  setElementPosition(layerOrHandle, x, y)
-  {
-    const handle = layerOrHandle instanceof CompositionLayer ? layerOrHandle.handle : layerOrHandle;
-    const element = this.elements.get(handle);
-    if (!element) return;
-
-    element.mesh.position.x = x;
-    element.mesh.position.y = y;
-  }
-
-  /**
-   * Resize an element's geometry and render target
-   * @param {CompositionLayer|number} layerOrHandle - CompositionLayer instance or handle
-   * @param {number} width - New normalized width
-   * @param {number} height - New normalized height
-   */
-  resizeElement(layerOrHandle, width, height)
-  {
-    const handle = layerOrHandle instanceof CompositionLayer ? layerOrHandle.handle : layerOrHandle;
-    const element = this.elements.get(handle);
-    if (!element) return;
-
-    // Update stored normalized dimensions
-    element.width = width;
-    element.height = height;
-
-    // Recreate geometry with new size
-    element.geometry.dispose();
-    element.geometry = new THREE.PlaneGeometry(width, height);
-    element.mesh.geometry = element.geometry;
-
-    // Resize render target
-    const pixelWidth = Math.floor((width / (2 * this.aspect)) * this.canvasWidth);
-    const pixelHeight = Math.floor((height / 2) * this.canvasHeight);
-    const ss = element.supersampleFactor ?? 2;
-    element.renderTarget.setSize(pixelWidth * ss, pixelHeight * ss);
-
-    // Update layer properties
-    if (element.layer)
-    {
-      element.layer.width = width;
-      element.layer.height = height;
-      element.layer.pixelWidth = pixelWidth;
-      element.layer.pixelHeight = pixelHeight;
-    }
-  }
-
-  /**
-   * Remove a layer from the composition scene
-   * @param {CompositionLayer|number} layerOrHandle - CompositionLayer instance or handle
-   */
-  removeElement(layerOrHandle)
-  {
-    const handle = layerOrHandle instanceof CompositionLayer ? layerOrHandle.handle : layerOrHandle;
-    const element = this.elements.get(handle);
-    if (!element) return;
-
-    this.compositionScene.remove(element.mesh);
-    element.geometry.dispose();
-    element.material.dispose();
-    element.renderTarget.dispose();
-
-    this.elements.delete(handle);
-  }
-
-  /**
-   * Render the composition to screen
-   */
+  /** Render the page to screen */
   render()
   {
     this.renderer.setRenderTarget(null);
-    // Ensure clear color is set before clearing
-    this.renderer.setClearColor(0x3a3d41, 1.0);
+    this.renderer.setClearColor(0x0f1113, 1.0);
     this.renderer.clear();
 
     if (this.renderStats)
@@ -404,6 +259,14 @@ export class CompositionRenderer
     }
   }
 
+  /** Most screen pixels to draw per CSS pixel, each way */
+  setPixelRatioLimit(limit)
+  {
+    if (limit === this.pixelRatioLimit) return;
+    this.pixelRatioLimit = limit;
+    this.handleResize(this.canvasWidth, this.canvasHeight);
+  }
+
   /**
    * Handle window resize
    * @param {number} width - New canvas width
@@ -411,52 +274,21 @@ export class CompositionRenderer
    */
   handleResize(width, height)
   {
+    if (width < 1 || height < 1) return;
     this.canvasWidth = width;
     this.canvasHeight = height;
-    this.aspect = this.canvasWidth / this.canvasHeight;
-    this.pixelToNormScale = 2 / this.canvasHeight;
+    this.aspect = width / height;
+    // Single pixels to page scale so horizontal and vertical feel identical
+    this.pixelToNormScale = 2 / height;
 
-    // Update internal render size only; CSS controls element size.
+    // Internal render size only; CSS controls element size
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.pixelRatioLimit));
     this.renderer.setSize(width, height, false);
+    this.backdrop.material.uniforms.uAspect.value = this.aspect;
 
-    // Update composition camera to maintain aspect-aware coordinates
     this.compositionCamera.left = -this.aspect;
     this.compositionCamera.right = this.aspect;
-    this.compositionCamera.top = 1;
-    this.compositionCamera.bottom = -1;
     this.compositionCamera.updateProjectionMatrix();
-
-    // Resize all layer render targets to match new canvas resolution
-    for (const element of this.elements.values())
-    {
-      const
-      {
-        geometry,
-        renderTarget,
-        width: normWidth,
-        height: normHeight,
-        supersampleFactor,
-        layer
-      } = element;
-
-      if (!renderTarget) continue;
-
-      const elemWidthNorm = normWidth ?? geometry.parameters.width;
-      const elemHeightNorm = normHeight ?? geometry.parameters.height;
-
-      const pixelWidth = Math.floor((elemWidthNorm / (2 * this.aspect)) * this.canvasWidth);
-      const pixelHeight = Math.floor((elemHeightNorm / 2) * this.canvasHeight);
-
-      const ss = supersampleFactor ?? 2;
-      renderTarget.setSize(pixelWidth * ss, pixelHeight * ss);
-
-      if (layer)
-      {
-        layer.renderTarget = renderTarget;
-        layer.pixelWidth = pixelWidth;
-        layer.pixelHeight = pixelHeight;
-      }
-    }
   }
 
   /**
@@ -464,25 +296,18 @@ export class CompositionRenderer
    */
   dispose()
   {
-    // Dispose tracked elements (render targets, geometries, materials)
-    for (const element of this.elements.values())
-    {
-      this.compositionScene.remove(element.mesh);
-      element.geometry.dispose();
-      element.material.dispose();
-      element.renderTarget.dispose();
-    }
-    this.elements.clear();
+    this.layers.forEach(layer => layer.dispose());
+    this.layers = [];
+    this.backdrop.geometry.dispose();
+    this.backdrop.material.dispose();
 
-    // Note: compositionScene contents (HUD, Scope overlays) are disposed by their owners
-    // Dispose the scene itself (clears children and internal structures)
+    // compositionScene contents (HUD, scope glass) are disposed by their owners
     if (this.compositionScene)
     {
       this.compositionScene.clear();
       this.compositionScene = null;
     }
 
-    // Dispose renderer
     if (this.renderer)
     {
       this.renderer.dispose();

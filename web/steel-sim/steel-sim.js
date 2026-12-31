@@ -18,6 +18,21 @@ import
 from './Landscape.js';
 import
 {
+  LoadingBar
+}
+from './LoadingBar.js';
+import
+{
+  ReactiveTargetFactory
+}
+from './ReactiveTargets.js';
+import
+{
+  bermShape
+}
+from './Terrain.js';
+import
+{
   TargetRackFactory
 }
 from './TargetRack.js';
@@ -68,6 +83,11 @@ import
 from './HUD.js';
 import
 {
+  pageLayout
+}
+from './Layout.js';
+import
+{
   RenderStats
 }
 from './RenderStats.js';
@@ -90,10 +110,19 @@ import
 from './Time.js';
 import
 {
-  ShotFactory,
-  BulletGlowPool
+  ShotFactory
 }
 from './Shot.js';
+import
+{
+  Trace
+}
+from './Trace.js';
+import
+{
+  QualityManager
+}
+from './Quality.js';
 import { createSettingsCookies } from '../settings-cookies.js';
 
 const SettingsCookies = createSettingsCookies('steel_sim_');
@@ -140,6 +169,7 @@ let sharedModelManager = null;
 let sharedAudioManager = null;
 let resourcesReady = false;
 let resourceLoadingPromise = null;
+let loadingBar = null;
 
 /**
  * Initialize shared resource managers (load on page load)
@@ -169,11 +199,28 @@ async function initializeResources()
     sharedAudioManager = new AudioManager();
 
     // Load all resources in parallel
-    await Promise.all([
+    const downloads = Promise.all([
       sharedTextureManager.loadAll(null), // No renderer yet, anisotropy updated later
       sharedModelManager.loadAll(), // Models including prairie dog
       sharedAudioManager.loadAll() // Audio files
     ]);
+    // Shares go by download size
+    const progress = () => 0.15 * sharedTextureManager.loadingProgress + 0.5 * sharedModelManager.loadingProgress + 0.35 * sharedAudioManager.loadingProgress;
+    const watch = setInterval(() => loadingBar?.set(progress()), 100);
+    try
+    {
+      // Work out the land and paint the bullet marks while the files come in
+      await loadingBar?.step(progress());
+      initConfig();
+      Landscape.prepare();
+      await loadingBar?.step(progress());
+      ImpactMarkFactory.prepare();
+      await downloads;
+    }
+    finally
+    {
+      clearInterval(watch);
+    }
 
     resourcesReady = true;
     console.log('[SteelSim] All resources loaded');
@@ -240,27 +287,13 @@ class SteelSimulator
     this.camera = null;
     this.compositionRenderer = null;
     this.scope = null; // Rifle scope
-    this.spottingScope = null; // Spotting scope
     this.raycaster = null;
     this.scopeLayer = null;
-    this.spottingScopeLayer = null;
     this.landscape = null;
 
     // Scope and shooting
     this.scopeMode = false;
     this.rifleZero = null;
-    this.activeScope = null; // 'rifle' or 'spotting' - tracks which scope is active for desktop mode
-    this.pendingActiveScope = null; // Temporary storage for scope clicked before pointer lock succeeds
-
-    // Spotting scope key states (deprecated - no longer used for WASD)
-    this.spottingScopeKeys = {
-      w: false,
-      a: false,
-      s: false,
-      d: false,
-      e: false,
-      q: false
-    };
 
     // Touch state for mobile pinch zoom and pan
     this.touchState = {
@@ -278,7 +311,7 @@ class SteelSimulator
       }, // For three-finger dial adjustment
       touchStartTime: 0,
       touchMoved: false,
-      activeScope: null, // 'rifle' | 'spotting' | null
+      onScope: false, // This touch began on the scope
       activeDialAction: null, // For dial button hold-to-repeat
       focusTriggered: false // Track if long-press focus has been triggered for this touch
     };
@@ -341,6 +374,7 @@ class SteelSimulator
       await this.audioManager.startLoop('background_noise', 1.0);
 
       // Setup ballistics (computes rifle zero)
+      await loadingBar.step(0.02, 'Zeroing the rifle');
       await this.setupBallistics();
 
       // Setup scene (will load textures after renderer is available)
@@ -433,9 +467,10 @@ class SteelSimulator
     // Clean up factories
     ShotFactory.deleteAll();
     SteelTargetFactory.deleteAll();
+    ReactiveTargetFactory.deleteAll();
     TargetRackFactory.deleteAll();
     DustCloudFactory.dispose(); // Full dispose to allow re-initialization
-    BulletGlowPool.dispose(); // Full dispose to allow re-initialization
+    Trace.clear();
     WindFlagFactory.deleteAll(); // clear both marker types regardless of selection
     WindSockFactory.deleteAll();
     RangeSignFactory.deleteAll();
@@ -475,6 +510,7 @@ class SteelSimulator
     // They persist across restarts for faster reload
     this.textureManager = null;
     this.modelManager = null;
+    this.audioManager?.stopCracks();
     this.audioManager = null; // Audio manager is shared, don't dispose
     if (this.hud)
     {
@@ -485,11 +521,6 @@ class SteelSimulator
     {
       this.scope.dispose();
       this.scope = null;
-    }
-    if (this.spottingScope)
-    {
-      this.spottingScope.dispose();
-      this.spottingScope = null;
     }
 
     // Dispose CompositionRenderer (handles render targets, composition scene)
@@ -634,54 +665,101 @@ class SteelSimulator
 
   // ===== SCENE SETUP =====
 
+  /**
+   * Have the graphics card start on the shaders of everything in the scene so far, all at once.
+   * Left to the first frame, they would be made one by one with the page frozen.
+   */
+  requestShaders()
+  {
+    const renderer = this.compositionRenderer.renderer;
+    // Shaders depend on what they draw to, and the scope draws to a texture
+    const target = new THREE.WebGLRenderTarget(1, 1,
+    {
+      type: THREE.HalfFloatType
+    });
+    renderer.setRenderTarget(target);
+    renderer.compile(this.scene, new THREE.PerspectiveCamera());
+    renderer.setRenderTarget(null);
+    target.dispose();
+  }
+
+  /** Request the last shaders and wait until all are ready */
+  async prepareShaders(from, to)
+  {
+    const renderer = this.compositionRenderer.renderer;
+    this.requestShaders();
+    renderer.compile(this.compositionRenderer.compositionScene, this.compositionRenderer.compositionCamera);
+
+    const programs = [...renderer.info.programs];
+    const middle = from + (to - from) * 0.75;
+    const giveUpAt = performance.now() + 30000; // The first frame then waits for the rest itself
+    while (performance.now() < giveUpAt)
+    {
+      const ready = programs.filter(program => program.isReady()).length;
+      if (ready === programs.length) break;
+      await loadingBar.step(from + (middle - from) * ready / programs.length);
+    }
+    // Even finished shaders take a while the first time they are touched. Do that here too, in short stretches.
+    let pauseAt = 0;
+    for (let i = 0; i < programs.length; i++)
+    {
+      if (performance.now() > pauseAt)
+      {
+        await loadingBar.step(middle + (to - middle) * i / programs.length);
+        pauseAt = performance.now() + 40;
+      }
+      programs[i].getUniforms();
+    }
+  }
+
   async setupScene()
   {
     // Check for debug mode once at the start
     const urlParams = new URLSearchParams(window.location.search);
     const debugMode = urlParams.get('debug') === '1';
 
+    await loadingBar.step(0.05, 'Checking the graphics card');
+
     // Create scene
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x87ceeb);
 
-    // Initialize dust cloud factory (must be done after scene is created)
-    DustCloudFactory.initialize(this.scene);
-    BulletGlowPool.initialize(this.scene);
-
-    // Setup lighting first
-    this.scene.add(new THREE.AmbientLight(0xffffff, 0.5));
-    const directionalLight = new THREE.DirectionalLight(0xffffff, 2.0);
-    directionalLight.position.set(1000, 1000, 1000);
-    this.scene.add(directionalLight);
+    // How much work the graphics do. Changes nothing about the shooting.
+    this.quality = new QualityManager(document.getElementById('quality')?.value || DEFAULT_PARAMS.quality, (level) => this.applyQuality(level));
 
     // Setup composition renderer
     this.compositionRenderer = new CompositionRenderer(
     {
       canvas: this.canvas,
+      pixelRatioLimit: this.quality.level.pixelRatio,
       renderStats: this.renderStats // Pass render stats collector
     });
 
     // Load textures now that renderer is available
     await this.textureManager.loadAll(this.compositionRenderer.renderer);
 
-    // Get aspect for element positioning
-    const compositionAspect = this.compositionRenderer.getAspect();
 
     // Create HUD overlay
     this.hud = new HUD(
     {
-      compositionScene: this.compositionRenderer.compositionScene,
-      compositionCamera: this.compositionRenderer.compositionCamera
+      compositionScene: this.compositionRenderer.compositionScene
     });
-    this.hud.updatePositions();
-
-    // Create landscape (uses Config.LANDSCAPE_CONFIG defaults)
+    await loadingBar.step(0.12, 'Laying out the land');
+    // Create the range: ground, sky, light, plants
     this.landscape = new Landscape(this.scene,
     {
+      renderer: this.compositionRenderer.renderer,
+      quality: this.quality.level,
       textureManager: this.textureManager,
       modelManager: this.modelManager
     });
 
+    this.requestShaders(); // These take the longest, and can go on while the rest gets built
+
+    // Dust and splash use the landscape's noise texture
+    DustCloudFactory.initialize(this.scene, this.landscape.uniforms);
+    this.createFlyCamBullet();
+
+    await loadingBar.step(0.34, 'Putting up wind flags');
     // Create prairie dog hunting targets (uses pre-loaded model) - only if enabled
     const prairieDogsCheckbox = document.getElementById('prairieDogs');
     this.prairieDogsEnabled = prairieDogsCheckbox ? prairieDogsCheckbox.checked : true;
@@ -699,67 +777,17 @@ class SteelSimulator
     // Create wind flags at configured positions
     this.createWindFlags();
 
-    // Create scope layers using unified positioning logic
-    const scopePositions = this.calculateScopePositions();
+    this.prepareCrack();
 
-    this.spottingScopeLayer = this.compositionRenderer.createElement(
-      scopePositions.spotting.x,
-      scopePositions.spotting.y,
-      scopePositions.spotting.width,
-      scopePositions.spotting.height,
-      {
-        renderOrder: 1,
-        transparent: true
-      });
-
-    this.spottingScope = new Scope(
-    {
-      scene: this.scene,
-      renderTarget: this.spottingScopeLayer.renderTarget,
-      renderer: this.spottingScopeLayer.getRenderer(),
-      layer: this.spottingScopeLayer,
-      renderStats: this.renderStats, // Pass render stats collector
-      minZoomX: 4.0,
-      maxZoomX: 80.0,
-      lowFovFeet: 25,
-      hasReticle: false, // Spotting scope has no reticle
-      hasDials: false, // Spotting scope has no dials
-      opticalEffectsEnabled: this.opticalEffectsEnabled,
-      rangeFinderEnabled: this.rangeFinderEnabled,
-      bdcEnabled: this.bdcEnabled,
-      windGenerator: this.windGenerator,
-      scopeType: this.scopeType,
-      cameraPosition:
-      {
-        x: 0,
-        y: Config.SHOOTER_HEIGHT,
-        z: 0
-      },
-      initialLookAt:
-      {
-        x: 0,
-        y: Config.SHOOTER_HEIGHT, // Look at horizon (same height as camera)
-        z: -Config.LANDSCAPE_CONFIG.groundLength
-      },
-      panSpeedBase: 0.1 // radians per second base speed for keyboard control
-    });
-
-    // Rifle scope: centered vertically, max height, padding on left
-    this.scopeLayer = this.compositionRenderer.createElement(
-      scopePositions.rifle.x,
-      scopePositions.rifle.y,
-      scopePositions.rifle.width,
-      scopePositions.rifle.height,
-      {
-        renderOrder: 1,
-        transparent: true
-      });
+    // The scope's place on the page
+    this.scopeLayer = this.compositionRenderer.createLayer();
+    this.placeEverything();
 
     this.scope = new Scope(
     {
       scene: this.scene,
-      renderTarget: this.scopeLayer.renderTarget,
-      renderer: this.scopeLayer.getRenderer(), // Must use the renderer that created the render target
+      landscape: this.landscape,
+      quality: this.quality.level,
       layer: this.scopeLayer,
       renderStats: this.renderStats, // Pass render stats collector
       audioManager: this.audioManager, // Pass audio manager for scope click sounds
@@ -789,22 +817,30 @@ class SteelSimulator
     });
     this.camera = this.scope.getCamera(); // For raycasting
 
-    // Initialize scope borders (no active scope initially)
-    this.updateScopeBorders();
-
     // Create target racks (each rack builds its targets immediately)
+    await loadingBar.step(0.38, 'Hanging the steel');
     this.createTargetRacks();
+    await loadingBar.step(0.48);
 
-    // Initialize instanced post mesh for all racks
-    TargetRackFactory.initializePostInstancing(this.scene);
+    // Draw all rack frames as one mesh
+    TargetRackFactory.initializeFrames(this.scene, this.landscape.uniforms);
 
     // Initialize merged geometry for all steel targets (1 draw call)
-    SteelTargetFactory.initializeMergedMesh(this.scene);
+    SteelTargetFactory.initializeMergedMesh(this.scene, this.landscape.uniforms);
 
     // Initialize instanced chain mesh for all targets
+    SteelTargetFactory.setLinkSides(this.quality.level.linkSides);
     SteelTargetFactory.initializeChainInstancing(this.scene);
 
+    // Wheels, hinges and the plates on them
+    ReactiveTargetFactory.initialize(this.scene, this.landscape.uniforms);
+
+    // Each rack casts its own shadow
+    TargetRackFactory.getAll().forEach(rack => this.landscape.shadows.addRack(rack));
+    this.landscape.shadows.setEnabled(this.quality.level.shadows);
+
     // Create impact detector and register steel targets
+    await loadingBar.step(0.52);
     this.setupImpactDetector();
 
     // Initialize wild boar factory (uses pre-loaded model) - must be after impactDetector is created
@@ -816,6 +852,7 @@ class SteelSimulator
       const boarModel = this.modelManager.getModel('wild_boar');
       if (boarModel)
       {
+        BoarFactory.groundAt = (x, z) => this.landscape.getHeightAt(x, z);
         BoarFactory.init(this.scene, Config.BOAR_CONFIG, boarModel, this.impactDetector);
 
         // Create boars that spawn at random locations and do random walk
@@ -907,6 +944,10 @@ class SteelSimulator
     // Setup raycaster for scope-based shooting
     this.raycaster = new THREE.Raycaster();
 
+    await loadingBar.step(0.56, 'Preparing the graphics');
+    await this.prepareShaders(0.56, 0.95);
+    await loadingBar.step(0.96, 'Almost ready');
+
     // Setup event listeners
     this.setupEventListeners();
 
@@ -971,44 +1012,12 @@ class SteelSimulator
     return totalVertices;
   }
 
-  /**
-   * Calculate scope positions and sizes using unified logic.
-   * Returns positions in normalized coordinates (-1 to 1 for Y, -aspect to +aspect for X).
-   * @returns {Object} Object with 'spotting' and 'rifle' properties, each containing {x, y, width, height}
-   */
-  calculateScopePositions()
+  /** Lay out the scope, readouts and dial for the shape of the page. See Layout.js. */
+  placeEverything()
   {
-    const aspect = this.compositionRenderer.getAspect();
-    const padding = 0.05; // Padding for scopes
-
-    // Spotting scope: bottom-left corner, 60% of screen height
-    const spottingHeight = 1.3;
-    const spottingWidth = spottingHeight; // square
-    const spottingY = -1 + spottingHeight / 2 + padding; // bottom + half height
-    const spottingX = -aspect + padding + spottingWidth / 2; // Left edge + padding + half width
-
-    // Rifle scope: centered vertically, max height, padding on left
-    const rifleHeight = 2.0 - padding * 2; // Full height (100% of vertical span)
-    const rifleWidth = rifleHeight; // square (circle)
-    const rifleY = 0; // Centered vertically
-    const rifleX = aspect - padding - rifleWidth / 2; // Right edge - padding - half width
-
-    return {
-      spotting:
-      {
-        x: spottingX,
-        y: spottingY,
-        width: spottingWidth,
-        height: spottingHeight
-      },
-      rifle:
-      {
-        x: rifleX,
-        y: rifleY,
-        width: rifleWidth,
-        height: rifleHeight
-      }
-    };
+    const layout = pageLayout(this.compositionRenderer.getAspect());
+    this.scopeLayer.place(layout.scope.x, layout.scope.y, layout.scope.diameter);
+    this.hud.place(layout, this.compositionRenderer.canvasHeight);
   }
 
   setupWindGenerator()
@@ -1134,50 +1143,28 @@ class SteelSimulator
     const width = this.canvas.clientWidth;
     const height = this.canvas.clientHeight;
 
-    // Resize main renderer, composition camera, and all layer render targets.
-    // Layer-specific resize callbacks (like Scope) are invoked by the
-    // CompositionRenderer itself.
     this.compositionRenderer.handleResize(width, height);
-
-    // Reposition scopes using unified positioning logic
-    const scopePositions = this.calculateScopePositions();
-
-    if (this.spottingScopeLayer)
-    {
-      this.compositionRenderer.setElementPosition(
-        this.spottingScopeLayer,
-        scopePositions.spotting.x,
-        scopePositions.spotting.y
-      );
-    }
-
-    if (this.scopeLayer)
-    {
-      this.compositionRenderer.setElementPosition(
-        this.scopeLayer,
-        scopePositions.rifle.x,
-        scopePositions.rifle.y
-      );
-    }
-
-    // Update HUD positions (reads from updated camera bounds)
-    if (this.hud)
-    {
-      this.hud.updatePositions();
-    }
+    this.placeEverything();
   }
 
   // ===== TARGET RACK CREATION =====
 
-  addTargetRack(x, z, rackWidth, rackHeight, targets)
+  addTargetRack(config)
   {
+    const
+    {
+      x,
+      z,
+      rackWidth,
+      rackHeight,
+      targets
+    } = config;
     if (!this.landscape) throw new Error('Landscape must be initialized');
 
-    const groundHeight = this.landscape.getHeightAt(x, z) || 0;
+    const groundHeight = this.landscape.getHeightAt(x, z);
     const halfWidth = rackWidth / 2;
 
-    const rack = TargetRackFactory.create(
-    {
+    const options = {
       bottomLeft:
       {
         x: x - halfWidth,
@@ -1190,8 +1177,12 @@ class SteelSimulator
         y: groundHeight + rackHeight,
         z
       },
-      scene: this.scene
-    });
+      scene: this.scene,
+      landscape: this.landscape
+    };
+    if (config.reactive) return ReactiveTargetFactory.create(config, options);
+
+    const rack = TargetRackFactory.create(options);
 
     targets.forEach(target => rack.addTarget(target));
     rack.buildTargets();
@@ -1207,11 +1198,11 @@ class SteelSimulator
     // Create target racks from configuration
     for (const rackConfig of Config.TARGET_RACKS_CONFIG)
     {
-      this.addTargetRack(rackConfig.x, rackConfig.z, rackConfig.rackWidth, rackConfig.rackHeight, rackConfig.targets);
+      this.addTargetRack(rackConfig);
 
       // Create range sign next to each rack
       const distanceYards = Math.round(btk.Conversions.metersToYards(-rackConfig.z));
-      const groundHeight = this.landscape.getHeightAt(rackConfig.x, rackConfig.z) || 0;
+      const groundHeight = this.landscape.getHeightAt(rackConfig.x, rackConfig.z);
 
       // Position sign to the right of the rack, slightly behind it
       const signOffset = rackConfig.rackWidth / 2 + 0.5; // 0.5m to the right of rack edge
@@ -1230,28 +1221,14 @@ class SteelSimulator
       });
 
       // Create berm behind rack if enabled (default true)
-      const hasBerm = rackConfig.hasBerm !== false; // Default to true
-      if (hasBerm)
+      const shape = bermShape(rackConfig);
+      if (shape)
       {
-        // Position berm 2 yards behind rack (towards shooter, positive Z)
-        const bermOffsetZ = btk.Conversions.yardsToMeters(2);
-        const bermPosition = new THREE.Vector3(
-          rackConfig.x,
-          groundHeight,
-          rackConfig.z - bermOffsetZ // Behind rack (towards shooter)
-        );
-
-        // Berm dimensions: flat top matches rack width, height matches rack height
-        const bermDepth = btk.Conversions.yardsToMeters(3); // 3 yards deep
-
         BermFactory.create(
         {
-          position: bermPosition,
-          width: rackConfig.rackWidth * 1.1, // Flat top width matches rack
-          height: rackConfig.rackHeight * 1.1, // Same height as rack
-          depth: bermDepth,
+          shape,
           scene: this.scene,
-          textureManager: this.textureManager
+          landscape: this.landscape
         });
       }
     }
@@ -1261,16 +1238,21 @@ class SteelSimulator
   {
     if (!this.landscape) return;
 
-    // Collect flag positions from configuration
-    const positions = Config.WIND_FLAGS.map(flagConfig => (
+    // Positions from configuration, moved where a hill or berm would hide the marker
+    const positions = [];
+    for (const flagConfig of Config.WIND_FLAGS)
     {
-      x: flagConfig.x,
-      y: this.landscape.getHeightAt(flagConfig.x, flagConfig.z) || 0,
-      z: flagConfig.z
-    }));
+      const spot = this.landscape.terrain.openSpot(flagConfig.x, flagConfig.z, positions);
+      positions.push(
+      {
+        x: spot.x,
+        y: this.landscape.getHeightAt(spot.x, spot.z),
+        z: spot.z
+      });
+    }
 
     // Create all instanced markers (flags or socks) at once
-    this.markerFactory.createFlagsAtPositions(this.scene, positions);
+    this.markerFactory.createFlagsAtPositions(this.scene, positions, this.landscape.uniforms);
   }
 
   setupImpactDetector()
@@ -1291,7 +1273,7 @@ class SteelSimulator
     // Register all steel targets from factory
     const STEEL_RADIUS = 5.0; // 5m radius for binning (covers swing arc)
 
-    const targets = SteelTargetFactory.getAll();
+    const targets = [...SteelTargetFactory.getAll(), ...ReactiveTargetFactory.getPlates()];
     for (const target of targets)
     {
       this.impactDetector.addSteelTarget(
@@ -1299,7 +1281,7 @@ class SteelSimulator
         STEEL_RADIUS,
         {
           target: target,
-          soundName: 'ping1',
+          soundName: 'steel',
           onImpact: (impactPosition, normal, velocity, scene, windGenerator) =>
           {
             const pos = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
@@ -1307,20 +1289,14 @@ class SteelSimulator
             {
               position: pos,
               color: Config.METAL_DUST_CONFIG.color,
-              initialRadius: Config.METAL_DUST_CONFIG.initialRadius,
-              growthRate: Config.METAL_DUST_CONFIG.growthRate,
-              particleDiameter: Config.METAL_DUST_CONFIG.particleDiameter
+              kind: Config.METAL_DUST_CONFIG.kind,
+              size: Config.METAL_DUST_CONFIG.size,
+              normal
             });
             // No impact mark on steel targets
           }
         }
       );
-    }
-
-    // Let landscape register its objects
-    if (this.landscape)
-    {
-      this.landscape.registerWithImpactDetector(this.impactDetector);
     }
 
     // Merge all berms into a single mesh and register for impact detection
@@ -1410,18 +1386,13 @@ class SteelSimulator
 
     event.preventDefault();
 
-    // Zoom the active scope
-    const scopeToZoom = this.activeScope === 'spotting' ? this.spottingScope : this.scope;
-    if (scopeToZoom)
+    if (event.deltaY < 0)
     {
-      if (event.deltaY < 0)
-      {
-        scopeToZoom.zoomIn();
-      }
-      else
-      {
-        scopeToZoom.zoomOut();
-      }
+      this.scope.zoomIn();
+    }
+    else
+    {
+      this.scope.zoomOut();
     }
   }
 
@@ -1429,24 +1400,20 @@ class SteelSimulator
   {
     if (this.scopeMode && document.pointerLockElement === this.canvas)
     {
-      // Pan active scope based on relative mouse movement:
+      // Pan the scope based on relative mouse movement:
       // 1) pixels → normalized composition delta
       // 2) normalized delta → yaw/pitch via Scope
       const deltaX = event.movementX || 0;
       const deltaY = event.movementY || 0;
       if (deltaX !== 0 || deltaY !== 0)
       {
-        const scopeToControl = this.activeScope === 'spotting' ? this.spottingScope : this.scope;
-        if (scopeToControl)
+        const normDelta = this.compositionRenderer.movementToNormalized(deltaX, deltaY);
+        const
         {
-          const normDelta = this.compositionRenderer.movementToNormalized(deltaX, deltaY);
-          const
-          {
-            deltaYaw,
-            deltaPitch
-          } = scopeToControl.normalizedDeltaToAngles(normDelta.x, normDelta.y);
-          scopeToControl.panBy(deltaYaw, deltaPitch);
-        }
+          deltaYaw,
+          deltaPitch
+        } = this.scope.normalizedDeltaToAngles(normDelta.x, normDelta.y);
+        this.scope.panBy(deltaYaw, deltaPitch);
       }
     }
   }
@@ -1469,43 +1436,20 @@ class SteelSimulator
 
       if (locked)
       {
-        // Fire when clicking in scope mode (only from rifle scope, never from spotting scope)
-        if (this.activeScope === 'rifle')
-        {
-          this.fireFromScope();
-        }
+        this.fireFromScope();
       }
-      else
+      else if (this.scope.isPointInside(norm.x, norm.y))
       {
-        // Check which scope was clicked and request pointer lock
-        // activeScope will be set in onPointerLockChange when lock succeeds
-        if (this.scope.isPointInside(norm.x, norm.y))
-        {
-          // Store which scope was clicked so we can set activeScope when lock succeeds
-          this.pendingActiveScope = 'rifle';
-          // Enter scope mode when clicking on rifle scope.
-          // Let pointerlockchange handler update scopeMode and activeScope.
-          this.canvas.requestPointerLock();
-        }
-        else if (this.spottingScope && this.spottingScope.isPointInside(norm.x, norm.y))
-        {
-          // Store which scope was clicked so we can set activeScope when lock succeeds
-          this.pendingActiveScope = 'spotting';
-          // Enter scope mode when clicking on spotting scope.
-          this.canvas.requestPointerLock();
-        }
+        // Enter scope mode. The pointerlockchange handler takes it from here.
+        this.canvas.requestPointerLock();
       }
     }
     else if (event.button === 2) // Right click
     {
-      // Focus the active scope on right-click (same logic as firing, but focus instead)
-      if (locked && this.activeScope)
+      // Focus on right-click (same logic as firing, but focus instead)
+      if (locked)
       {
-        const scopeToFocus = this.activeScope === 'spotting' ? this.spottingScope : this.scope;
-        if (scopeToFocus)
-        {
-          this.setFocalDistanceFromRaycast(scopeToFocus);
-        }
+        this.setFocalDistanceFromRaycast(this.scope);
       }
       event.preventDefault(); // Prevent context menu
     }
@@ -1513,95 +1457,18 @@ class SteelSimulator
 
   onContextMenu(event)
   {
-    // Prevent context menu when right-clicking on scopes
+    // Prevent context menu when right-clicking on the scope
     const norm = this.compositionRenderer.screenToNormalized(event.clientX, event.clientY);
-    if ((this.scope && this.scope.isPointInside(norm.x, norm.y)) ||
-      (this.spottingScope && this.spottingScope.isPointInside(norm.x, norm.y)))
+    if (this.scope && this.scope.isPointInside(norm.x, norm.y))
     {
       event.preventDefault();
-    }
-  }
-
-  /**
-   * Update scope border styling to show which scope is active (desktop mode)
-   * Adds a dull red border to the active scope layer
-   */
-  updateScopeBorders()
-  {
-    // Only update borders in desktop mode (not mobile)
-    if (!this.scopeLayer || !this.spottingScopeLayer) return;
-
-    const activeBorderColor = 0x8b0000; // Dull red (dark red)
-    const inactiveBorderColor = 0x000000; // Black (default)
-    const borderWidth = 0.015; // Border width in normalized coordinates
-
-    // Update rifle scope border
-    const rifleBorderColor = this.activeScope === 'rifle' ? activeBorderColor : inactiveBorderColor;
-    this.updateScopeLayerBorder(this.scopeLayer, rifleBorderColor, borderWidth);
-
-    // Update spotting scope border
-    const spottingBorderColor = this.activeScope === 'spotting' ? activeBorderColor : inactiveBorderColor;
-    this.updateScopeLayerBorder(this.spottingScopeLayer, spottingBorderColor, borderWidth);
-  }
-
-  /**
-   * Add or update border overlay on a scope layer
-   */
-  updateScopeLayerBorder(layer, borderColor, borderWidth)
-  {
-    if (!layer || !layer._mesh) return;
-
-    // Remove existing border if present
-    if (layer._borderMesh)
-    {
-      if (layer._mesh.parent)
-      {
-        layer._mesh.parent.remove(layer._borderMesh);
-      }
-      if (layer._borderMesh.geometry) layer._borderMesh.geometry.dispose();
-      if (layer._borderMesh.material) layer._borderMesh.material.dispose();
-      layer._borderMesh = null;
-    }
-
-    // Only add border if it's the active scope (dull red)
-    if (borderColor === 0x000000) return;
-
-    // Create border ring geometry
-    const positions = layer._mesh.position;
-    const width = layer.width;
-    const height = layer.height;
-
-    // Create a ring geometry for the border (using normalized coordinates)
-    const outerRadius = Math.min(width, height) / 2;
-    const innerRadius = Math.max(0.01, outerRadius - borderWidth);
-    const borderGeometry = new THREE.RingGeometry(innerRadius, outerRadius, 64);
-
-    const borderMaterial = new THREE.MeshBasicMaterial(
-    {
-      color: borderColor,
-      transparent: true,
-      opacity: 0.6,
-      depthTest: false,
-      depthWrite: false,
-      side: THREE.DoubleSide
-    });
-
-    const borderMesh = new THREE.Mesh(borderGeometry, borderMaterial);
-    borderMesh.position.set(positions.x, positions.y, positions.z + 0.001); // Slightly in front
-    borderMesh.renderOrder = layer._mesh.renderOrder + 1;
-    borderMesh.frustumCulled = false;
-
-    // Add to composition scene (same parent as the scope layer mesh)
-    if (layer._mesh.parent)
-    {
-      layer._mesh.parent.add(borderMesh);
-      layer._borderMesh = borderMesh;
     }
   }
 
   handleDialAction(action)
   {
     if (!this.scope) return;
+    this.hud?.showPress(action);
     switch (action)
     {
       case 'dialUp':
@@ -1674,48 +1541,15 @@ class SteelSimulator
     this.scopeMode = locked;
     this.canvas.style.cursor = locked ? 'none' : 'default';
 
-    if (locked)
-    {
-      // When entering scope mode, set activeScope from pendingActiveScope (set by click handler)
-      // If no pending scope, default to rifle
-      this.activeScope = this.pendingActiveScope || 'rifle';
-      this.pendingActiveScope = null; // Clear pending
-    }
-    else
-    {
-      // When exiting scope mode, clear active scope selection
-      this.activeScope = null;
-      this.pendingActiveScope = null; // Also clear pending in case lock failed
-    }
-
-    this.updateScopeBorders();
+    this.scopeLayer?.setActive(locked); // Light the eyepiece while aiming
   }
 
   onKeyDown(event)
   {
-    // Tab key: Switch between rifle and spotting scope (only when in pointer lock/scope mode)
-    if (event.key === 'Tab')
+    // Keep Tab from moving to the page's settings while aiming
+    if (event.key === 'Tab' && this.scopeMode)
     {
-      if (!this.scopeMode || document.pointerLockElement !== this.canvas)
-      {
-        return; // Only work when in pointer lock mode
-      }
-
       event.preventDefault();
-      if (this.activeScope === 'rifle')
-      {
-        this.activeScope = 'spotting';
-      }
-      else if (this.activeScope === 'spotting')
-      {
-        this.activeScope = 'rifle';
-      }
-      else
-      {
-        // If no scope is active, default to rifle
-        this.activeScope = 'rifle';
-      }
-      this.updateScopeBorders();
       return;
     }
 
@@ -1758,29 +1592,21 @@ class SteelSimulator
     // Scope controls (only when in scope mode)
     if (this.scopeMode)
     {
-      // Zoom controls: +/- or =/- keys (works on active scope)
+      // Zoom controls: +/- or =/- keys 
       if (event.key === '=' || event.key === '+')
       {
         event.preventDefault();
-        const scopeToZoom = this.activeScope === 'spotting' ? this.spottingScope : this.scope;
-        if (scopeToZoom)
-        {
-          scopeToZoom.zoomIn();
-        }
+        this.scope.zoomIn();
         return;
       }
       if (event.key === '-' || event.key === '_')
       {
         event.preventDefault();
-        const scopeToZoom = this.activeScope === 'spotting' ? this.spottingScope : this.scope;
-        if (scopeToZoom)
-        {
-          scopeToZoom.zoomOut();
-        }
+        this.scope.zoomOut();
         return;
       }
 
-      // R key: Reset scope dial to zero (rifle scope only - spotting scope has no dials)
+      // R key: Reset scope dial to zero
       if (event.key === 'r' || event.key === 'R')
       {
         event.preventDefault();
@@ -1823,28 +1649,13 @@ class SteelSimulator
         return;
       }
 
-      // F key: Set focal distance for active scope
-      if (event.key === 'f' || event.key === 'F')
-      {
-        event.preventDefault();
-        const scopeToFocus = this.activeScope === 'spotting' ? this.spottingScope : this.scope;
-        if (scopeToFocus)
-        {
-          this.setFocalDistanceFromRaycast(scopeToFocus);
-        }
-        return;
-      }
     }
 
-    // F key: Set focal distance for active scope (works outside scope mode too)
+    // F key: focus where the scope is pointed (works outside scope mode too)
     if (event.key === 'f' || event.key === 'F')
     {
       event.preventDefault();
-      const scopeToFocus = this.activeScope === 'spotting' ? this.spottingScope : this.scope;
-      if (scopeToFocus)
-      {
-        this.setFocalDistanceFromRaycast(scopeToFocus);
-      }
+      this.setFocalDistanceFromRaycast(this.scope);
       return;
     }
   }
@@ -1865,18 +1676,13 @@ class SteelSimulator
     {
       // Get scope layer position and size in normalized composition space
       const layerPos = scope.layer.getPosition();
-      // Layer stores width and height as properties (normalized composition units)
-      const layerWidth = scope.layer.width || 2.0;
-      const layerHeight = scope.layer.height || 2.0;
+      // Position within the scope, where its picture has a radius of 1
+      const radius = scope.layer.diameter / 2 * Scope.SCOPE_MASK_RADIUS;
+      const relativeX = (normX - layerPos.x) / radius;
+      const relativeY = (normY - layerPos.y) / radius;
 
-      // Convert from composition coordinates to relative position within scope layer
-      // Composition: X spans [-aspect, +aspect], Y spans [-1, +1]
-      // Layer: centered at layerPos, with size layerWidth x layerHeight
-      const relativeX = (normX - layerPos.x) / (layerWidth / 2);
-      const relativeY = (normY - layerPos.y) / (layerHeight / 2);
-
-      // Clamp to scope circle (scope radius is 0.98 in normalized layer space)
-      const scopeRadius = 0.98;
+      // Clamp to scope circle
+      const scopeRadius = 1;
       const distFromCenter = Math.sqrt(relativeX * relativeX + relativeY * relativeY);
       if (distFromCenter > scopeRadius)
       {
@@ -1906,14 +1712,12 @@ class SteelSimulator
       // Update the scope's focal distance
       scope.setFocalDistance(distanceMeters);
 
-      const scopeName = scope === this.scope ? 'rifle' : 'spotting';
       const distanceYards = btk.Conversions.metersToYards(distanceMeters);
-      console.log(`[SteelSim] ${scopeName} scope focal distance set to ${distanceYards.toFixed(1)} yards (${distanceMeters.toFixed(2)}m) at ${hit.point.x.toFixed(2)}, ${hit.point.y.toFixed(2)}, ${hit.point.z.toFixed(2)}`);
+      console.log(`[SteelSim] rifle scope focal distance set to ${distanceYards.toFixed(1)} yards (${distanceMeters.toFixed(2)}m) at ${hit.point.x.toFixed(2)}, ${hit.point.y.toFixed(2)}, ${hit.point.z.toFixed(2)}`);
     }
     else
     {
-      const scopeName = scope === this.scope ? 'rifle' : 'spotting';
-      console.log(`[SteelSim] No intersection found for ${scopeName} scope focal distance`);
+      console.log(`[SteelSim] No intersection found for rifle scope focal distance`);
     }
   }
 
@@ -1956,23 +1760,15 @@ class SteelSimulator
 
     // Detect scope immediately for long-press detection (even if finger is held still)
     // Also detect in onTouchMove for iOS delay handling, but we need it here too
-    let activeScope = null;
-    if (this.scope && this.scope.isPointInside(norm.x, norm.y))
-    {
-      activeScope = 'rifle';
-    }
-    else if (this.spottingScope && this.spottingScope.isPointInside(norm.x, norm.y))
-    {
-      activeScope = 'spotting';
-    }
+    const onScope = !!this.scope && this.scope.isPointInside(norm.x, norm.y);
 
     // Store start position and time for all touches (for dial buttons too)
     this.touchState.active = true;
-    this.touchState.activeScope = activeScope; // Set immediately for long-press detection
+    this.touchState.onScope = onScope; // Set immediately for long-press detection
     this.touchState.activeDialAction = null;
 
     // Prevent default iOS long-press context menu when touching a scope
-    if (activeScope !== null)
+    if (onScope)
     {
       event.preventDefault();
     }
@@ -2000,7 +1796,7 @@ class SteelSimulator
     if (!this.touchState.active) return;
 
     // If not touching a scope or dial, allow browser default behavior
-    if (this.touchState.activeScope === null && this.touchState.activeDialAction === null)
+    if (!this.touchState.onScope && this.touchState.activeDialAction === null)
     {
       return;
     }
@@ -2011,20 +1807,8 @@ class SteelSimulator
     const touches = event.touches;
     if (touches.length === 0) return;
 
-    // Get the active scope object
-    let scopeObj;
-    if (this.touchState.activeScope === 'rifle')
-    {
-      scopeObj = this.scope;
-    }
-    else if (this.touchState.activeScope === 'spotting')
-    {
-      scopeObj = this.spottingScope;
-    }
-    else
-    {
-      return; // No scope selected, ignore gesture
-    }
+    if (!this.touchState.onScope) return;
+    const scopeObj = this.scope;
 
     if (touches.length >= 2)
     {
@@ -2072,7 +1856,7 @@ class SteelSimulator
   onTouchEnd(event)
   {
     // Only prevent default if we were interacting with something
-    if (this.touchState.activeScope !== null || this.touchState.activeDialAction !== null)
+    if (this.touchState.onScope || this.touchState.activeDialAction !== null)
     {
       event.preventDefault();
     }
@@ -2106,9 +1890,9 @@ class SteelSimulator
       // Only fire if it was a quick tap (not a long-press that already triggered focus)
       if (elapsed < TAP_MAX_DURATION && distanceFromStart <= TAP_MAX_DISTANCE && !this.touchState.focusTriggered)
       {
-        if (this.touchState.activeScope === 'rifle')
+        if (this.touchState.onScope)
         {
-          // Quick tap on rifle scope with minimal movement - fire!
+          // Quick tap on the scope with minimal movement - fire!
           this.fireFromScope();
         }
       }
@@ -2116,7 +1900,7 @@ class SteelSimulator
 
     // Reset touch state
     this.touchState.active = false;
-    this.touchState.activeScope = null;
+    this.touchState.onScope = false;
     this.touchState.touchMoved = false;
     this.touchState.focusTriggered = false;
     this.touchState.lastPinchDistance = 0; // Reset pinch distance
@@ -2172,25 +1956,15 @@ class SteelSimulator
       return;
     }
 
-    // Check if we're touching a scope
-    let scopeObj = null;
-    if (this.touchState.activeScope === 'rifle' && this.scope && this.scope.opticalEffectsEnabled)
-    {
-      scopeObj = this.scope;
-    }
-    else if (this.touchState.activeScope === 'spotting' && this.spottingScope && this.spottingScope.opticalEffectsEnabled)
-    {
-      scopeObj = this.spottingScope;
-    }
-
-    if (!scopeObj)
+    // Only when touching the scope, and only if focus has any effect
+    if (!this.touchState.onScope || !this.scope?.opticalEffectsEnabled)
     {
       return;
     }
 
     // At this point, elapsed time is sufficient and movement is within threshold
     const norm = this.compositionRenderer.screenToNormalized(touchX, touchY);
-    this.setFocalDistanceFromRaycast(scopeObj, norm.x, norm.y);
+    this.setFocalDistanceFromRaycast(this.scope, norm.x, norm.y);
     this.touchState.focusTriggered = true; // Prevent multiple triggers
 
     // Vibrate on long-press focus detection
@@ -2221,6 +1995,7 @@ class SteelSimulator
     {
       this.audioManager.playSound('long_shot');
     }
+    const crack = this.audioManager?.playCrack() ?? null;
 
     // Vibrate on fire (fast double pulse)
     if (navigator.vibrate)
@@ -2298,9 +2073,9 @@ class SteelSimulator
       },
       atmosphere: this.rifleZero.atmosphere,
       windGenerator: this.windGenerator,
-      scene: this.scene,
-      shadowsEnabled: true
+      scene: this.scene
     });
+    shot.crack = crack;
 
     // Trigger recoil *after* the shot is created so the ballistics for this shot
     // use the pre-recoil aim (recoil affects subsequent shots unless corrected).
@@ -2310,13 +2085,40 @@ class SteelSimulator
     }
 
     // If fly-with-bullet is enabled, take over the rifle scope camera until impact.
-    // Only the rifle scope is hijacked (spotting scope keeps observing normally).
     // Skipped if a previous fly-cam shot is still in flight.
     if (this.flyWithBulletEnabled && !this.flyCamShot && this.scope)
     {
       this.flyCamShot = shot;
       this.scope.enterFlyCam();
     }
+  }
+
+  /** Bullet to look at in fly-with-bullet mode, drawn larger than life so it can be seen */
+  createFlyCamBullet()
+  {
+    // Outline of a boat tail match bullet, unit length, base at y = 0
+    const outline = [[0, 0], [0.095, 0], [0.122, 0.14], [0.122, 0.48], [0.108, 0.64], [0.075, 0.80], [0.035, 0.94], [0.012, 1], [0, 1]];
+    const geometry = new THREE.LatheGeometry(outline.map(p => new THREE.Vector2(p[0], p[1] - 0.5)), 20);
+    this.flyCamBullet = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial(
+    {
+      color: 0xb8723a,
+      roughness: 0.28,
+      metalness: 1.0
+    }));
+    this.flyCamBullet.visible = false;
+    this.flyCamBullet.raycast = () =>
+    {};
+    this.scene.add(this.flyCamBullet);
+  }
+
+  /** Change the graphics level while running */
+  applyQuality(level)
+  {
+    if (!this.landscape || !this.scope) return;
+    this.landscape.setQuality(level);
+    SteelTargetFactory.setLinkSides(level.linkSides);
+    this.compositionRenderer.setPixelRatioLimit(level.pixelRatio);
+    this.scope.setQuality(level);
   }
 
   /**
@@ -2331,6 +2133,7 @@ class SteelSimulator
 
     const FLY_CAM_HOLD_MS = 1000;
     const TRAIL_M = 10.0;
+    const FLY_CAM_BULLET_SCALE = 5.0;
 
     // Post-impact hold: keep the last setFlyCamPose() in place (flyCamActive
     // is still true, so render() skips updateCameraLookAt and the pose persists).
@@ -2346,6 +2149,7 @@ class SteelSimulator
     // Bullet died this frame (impact, ground, or otherwise). Start hold timer.
     if (!this.flyCamShot.alive)
     {
+      this.flyCamBullet.visible = false;
       this.flyCamHoldUntilMs = performance.now() + FLY_CAM_HOLD_MS;
       return;
     }
@@ -2378,7 +2182,15 @@ class SteelSimulator
         z: posBtk.z + uz
       };
 
+      // Stay above the ground when the bullet skims a rise
+      camPos.y = Math.max(camPos.y, this.landscape.getHeightAt(camPos.x, camPos.z) + 0.4);
+
       if (this.scope) this.scope.setFlyCamPose(camPos, lookAt);
+
+      this.flyCamBullet.position.set(posBtk.x, posBtk.y, posBtk.z);
+      this.flyCamBullet.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(ux, uy, uz));
+      this.flyCamBullet.scale.setScalar(this.flyCamShot.bulletParams.length * FLY_CAM_BULLET_SCALE);
+      this.flyCamBullet.visible = true;
     }
 
     posBtk.delete();
@@ -2394,50 +2206,139 @@ class SteelSimulator
     if (this.scope) this.scope.exitFlyCam();
     this.flyCamShot = null;
     this.flyCamHoldUntilMs = null;
+    if (this.flyCamBullet) this.flyCamBullet.visible = false;
   }
 
   // ===== DUST CLOUD EFFECTS =====
 
-  createDustCloud(impactPoint)
+  /** Dirt thrown up where a bullet meets the ground */
+  createGroundImpact(position, direction)
   {
-    // Three.js scene is in meters - convert btk.Vector3D to THREE.Vector3
-    const impactPointThree = new THREE.Vector3(
-      impactPoint.x,
-      impactPoint.y,
-      impactPoint.z
-    );
-
+    const normal = this.landscape.terrain.normalAt(position.x, position.z);
     DustCloudFactory.create(
     {
-      position: impactPointThree, // Already in meters
-      color: Config.GROUND_DUST_CONFIG.color,
-      initialRadius: Config.GROUND_DUST_CONFIG.initialRadius, // Already in meters from config
-      growthRate: Config.GROUND_DUST_CONFIG.growthRate, // Already in m/s from config
-      particleDiameter: Config.GROUND_DUST_CONFIG.particleDiameter // Already in meters from config
+      position,
+      ...Config.GROUND_DUST_CONFIG,
+      normal
+    });
+    ImpactMarkFactory.create(
+    {
+      kind: 'ground',
+      position,
+      normal,
+      up: direction
     });
   }
 
-  createMetallicDustCloud(impactPoint)
-  {
-    // Three.js scene is in meters - convert btk.Vector3D to THREE.Vector3
-    const impactPointThree = new THREE.Vector3(
-      impactPoint.x,
-      impactPoint.y,
-      impactPoint.z
-    );
+  // ===== SONIC CRACK =====
 
-    DustCloudFactory.create(
-    {
-      position: impactPointThree, // Already in meters
-      color: Config.METAL_DUST_CONFIG.color,
-      initialRadius: Config.METAL_DUST_CONFIG.initialRadius, // Already in meters from config
-      growthRate: Config.METAL_DUST_CONFIG.growthRate, // Already in m/s from config
-      particleDiameter: Config.METAL_DUST_CONFIG.particleDiameter // Already in meters from config
-    });
+  /** Let the last of a bullet's crack arrive, along with the sound of what it hit */
+  endCrack(shot, time, position)
+  {
+    const distance = Math.hypot(position.x, position.y - Config.SHOOTER_HEIGHT, position.z);
+    this.audioManager?.endCrack(shot.crack, time + distance / this.rifleZero.atmosphere.getSpeedOfSound());
   }
 
+  /** Fly one bullet the length of the range and have its crack worked out in the background */
+  prepareCrack()
+  {
+    const c = this.rifleZero.atmosphere.getSpeedOfSound();
+    const terrain = this.landscape.terrain;
+
+    // Aimed to reach the far racks. Shots that stop sooner end their crack early.
+    const speed = this.rifleZero.zeroedVelocity.magnitude();
+    const climb = 0.016;
+    const start = new btk.Vector3D(0, Config.SHOOTER_HEIGHT, 0);
+    const velocity = new btk.Vector3D(0, speed * Math.sin(climb), -speed * Math.cos(climb));
+    const bullet = new btk.Bullet(this.rifleZero.bullet, start, velocity, 0);
+    const simulator = new btk.BallisticsSimulator();
+    simulator.setInitialBullet(bullet);
+    simulator.setAtmosphere(this.rifleZero.atmosphere);
+    simulator.simulate(Config.LANDSCAPE_CONFIG.maxBulletRange, 0.004, 4);
+    const trajectory = simulator.getTrajectory();
+    const path = [];
+    for (let t = 0; t < trajectory.getTotalTime(); t += 0.01)
+    {
+      const point = trajectory.atTime(t);
+      if (!point) break;
+      const state = point.getState(),
+        p = state.getPosition(),
+        v = state.getVelocity();
+      const mach = v.magnitude() / c;
+      path.push(p.x, Math.max(p.y, terrain.heightAt(p.x, p.z) + 1.5), p.z, mach * c, t);
+      for (const item of [p, v, state, point]) item.delete();
+      if (mach < 1) break;
+    }
+    for (const item of [start, velocity, bullet, simulator]) item.delete();
+
+    // The land on an even grid, which is all the worker needs to know about it
+    const step = 8,
+      columns = 151,
+      rows = 300,
+      x = -step * (columns - 1) / 2,
+      z = 40;
+    const heights = new Float32Array(columns * rows);
+    for (let r = 0; r < rows; r++)
+      for (let k = 0; k < columns; k++) heights[r * columns + k] = terrain.heightAt(x + k * step, z - r * step);
+    this.audioManager.prepareCrack(
+    {
+      path: new Float32Array(path),
+      land:
+      {
+        heights,
+        columns,
+        rows,
+        x,
+        z,
+        step
+      },
+      ear: [0, Config.SHOOTER_HEIGHT, 0],
+      c
+    });
+  }
 
   // ===== COLLISION DETECTION =====
+
+  /**
+   * First moment a trajectory goes into the ground between two times
+   * @returns {number|null} Time of flight in seconds, or null if it stays above ground
+   */
+  findGroundImpactTime(trajectory, t0, t1)
+  {
+    const GROUND_STEP_S = 0.002; // A couple of meters of flight
+    const clearance = (t) =>
+    {
+      const point = trajectory.atTime(t);
+      if (!point) return null;
+      const state = point.getState();
+      const position = state.getPosition();
+      const above = position.y - this.landscape.getHeightAt(position.x, position.z);
+      position.delete();
+      state.delete();
+      point.delete();
+      return above;
+    };
+    let lo = Math.max(0, t0);
+    for (let t = lo; lo < t1;)
+    {
+      t = Math.min(t1, lo + GROUND_STEP_S);
+      const above = clearance(t);
+      if (above !== null && above <= 0)
+      {
+        let hi = t;
+        for (let i = 0; i < 14; i++)
+        {
+          const mid = (lo + hi) / 2;
+          const c = clearance(mid);
+          if (c !== null && c <= 0) hi = mid;
+          else lo = mid;
+        }
+        return hi;
+      }
+      lo = t;
+    }
+    return null;
+  }
 
   checkBulletTargetCollisions()
   {
@@ -2453,10 +2354,11 @@ class SteelSimulator
       if (!trajectory) continue;
 
       // Only check the new time range since last frame
+      shot.groundTime = this.findGroundImpactTime(trajectory, timeRange.t0, timeRange.t1);
       const impact = this.impactDetector.findFirstImpact(trajectory, timeRange.t0 - 0.001, timeRange.t1 + 0.001);
 
-      // If we hit something, handle it
-      if (impact && impact.userData)
+      // If we hit something before the ground got in the way, handle it
+      if (impact && impact.userData && (shot.groundTime === null || impact.time <= shot.groundTime))
       {
         const userData = impact.userData;
 
@@ -2491,7 +2393,7 @@ class SteelSimulator
             console.log(`[Boar] HIT! objectId=${userData.boarObjectId}, position=(${impactPosition.x.toFixed(2)}, ${impactPosition.y.toFixed(2)}, ${impactPosition.z.toFixed(2)}), velocity=(${boarVel.x.toFixed(2)}, ${boarVel.y.toFixed(2)}, ${boarVel.z.toFixed(2)})`);
             boarVel.delete();
 
-            // Create red dust cloud at impact point
+            // Mist at the impact point
             const impactPointThree = new THREE.Vector3(
               impactPosition.x,
               impactPosition.y,
@@ -2501,15 +2403,7 @@ class SteelSimulator
             DustCloudFactory.create(
             {
               position: impactPointThree,
-              color:
-              {
-                r: 255,
-                g: 0,
-                b: 0
-              }, // Red color
-              initialRadius: 0.05,
-              growthRate: 0.5,
-              particleDiameter: 0.2
+              ...Config.HIT_MIST_CONFIG
             });
 
             // Only kill non-debug boars
@@ -2542,7 +2436,7 @@ class SteelSimulator
           const prairieDog = PrairieDogFactory.getAt(userData.index);
           if (prairieDog && prairieDog.isRaised())
           {
-            // Create red dust cloud at impact point
+            // Mist at the impact point
             const impactPointThree = new THREE.Vector3(
               impactPosition.x,
               impactPosition.y,
@@ -2552,15 +2446,7 @@ class SteelSimulator
             DustCloudFactory.create(
             {
               position: impactPointThree,
-              color:
-              {
-                r: 255,
-                g: 0,
-                b: 0
-              }, // Red color
-              initialRadius: 0.05,
-              growthRate: 0.5,
-              particleDiameter: 0.2
+              ...Config.HIT_MIST_CONFIG
             });
 
             // Handle hit: shoot up then lower quickly
@@ -2629,35 +2515,51 @@ class SteelSimulator
           const speedOfSound = this.rifleZero.atmosphere.getSpeedOfSound();
           const delaySeconds = isFlyCamShot ? 0 : distance_m / speedOfSound;
 
-          // Volume attenuation: linear interpolation from 100% at 100 yards to 10% at max range distance
-          const minDistance_m = btk.Conversions.yardsToMeters(100.0); // Full volume at 100 yards
-          const maxDistance_m = Config.LANDSCAPE_CONFIG.groundLength; // Max range distance
-
-          let volume;
-          if (isFlyCamShot || distance_m <= minDistance_m)
+          if (userData.soundName === 'steel' || userData.soundName === 'dirt')
           {
-            volume = 1.0; // Full volume in bullet cam, or at/closer than 100 yards
-          }
-          else if (distance_m >= maxDistance_m)
-          {
-            volume = 0.1; // Minimum volume at or beyond max distance
+            const velocity = impactBullet.getVelocity();
+            this.audioManager.playHit(
+            {
+              size: userData.target?.width,
+              distance: isFlyCamShot ? 0 : distance_m,
+              speed: velocity.magnitude(),
+              delay: delaySeconds
+            });
+            velocity.delete();
           }
           else
           {
-            // Linear interpolation between minDistance and maxDistance
-            const t = (distance_m - minDistance_m) / (maxDistance_m - minDistance_m);
-            volume = 1.0 - t * (1.0 - 0.1); // Interpolate from 1.0 to 0.1
-          }
+            // Volume attenuation: linear interpolation from 100% at 100 yards to 10% at max range distance
+            const minDistance_m = btk.Conversions.yardsToMeters(100.0); // Full volume at 100 yards
+            const maxDistance_m = Config.LANDSCAPE_CONFIG.groundLength; // Max range distance
 
-          // Play sound with delay and volume
-          this.audioManager.playSoundDelayed(userData.soundName, delaySeconds,
-          {
-            volume
-          });
+            let volume;
+            if (isFlyCamShot || distance_m <= minDistance_m)
+            {
+              volume = 1.0; // Full volume in bullet cam, or at/closer than 100 yards
+            }
+            else if (distance_m >= maxDistance_m)
+            {
+              volume = 0.1; // Minimum volume at or beyond max distance
+            }
+            else
+            {
+              // Linear interpolation between minDistance and maxDistance
+              const t = (distance_m - minDistance_m) / (maxDistance_m - minDistance_m);
+              volume = 1.0 - t * (1.0 - 0.1); // Interpolate from 1.0 to 0.1
+            }
+
+            // Play sound with delay and volume
+            this.audioManager.playSoundDelayed(userData.soundName, delaySeconds,
+            {
+              volume
+            });
+          }
         }
 
         // Mark shot as dead
-        shot.markDead();
+        shot.markDead(impact.time);
+        this.endCrack(shot, impact.time, impactPosition);
 
         // Cleanup
         impactPosition.delete();
@@ -2667,91 +2569,45 @@ class SteelSimulator
     }
   }
 
+  /** Finish the shots that reached the ground (times found in checkBulletTargetCollisions) */
   checkBulletGroundCollisions()
   {
-    const shots = ShotFactory.getShots();
-    const btk = this.btk;
-
-    for (const shot of shots)
+    for (const shot of ShotFactory.getShots())
     {
-      // Skip shots that already hit something (short-circuit ground check)
-      if (!shot.alive) continue;
+      // Skip shots that already hit something on the way
+      if (!shot.alive || shot.groundTime === null || shot.groundTime === undefined) continue;
 
-      const trajectory = shot.getTrajectory();
-      if (!trajectory) continue;
-
-      const pointCount = trajectory.getPointCount();
-      if (pointCount === 0) continue;
-
-      // Get the last point from trajectory (has time and bullet state)
-      const lastPoint = trajectory.getPoint(pointCount - 1);
-      const lastState = lastPoint.getState();
-      const lastPos = lastState.getPosition();
-
-      // Check if bullet is below ground (y < 0)
-      if (lastPos.y < 0)
+      const point = shot.getTrajectory().atTime(shot.groundTime);
+      if (!point) continue;
+      const state = point.getState();
+      const position = state.getPosition();
+      const velocity = state.getVelocity();
+      this.createGroundImpact(new THREE.Vector3(position.x, this.landscape.getHeightAt(position.x, position.z), position.z), new THREE.Vector3(velocity.x, velocity.y, velocity.z));
+      const distance = Math.hypot(position.x, position.y - Config.SHOOTER_HEIGHT, position.z);
+      const riding = this.flyCamShot === shot;
+      this.audioManager?.playHit(
       {
-        // Get time from last point
-        const currentTime = lastPoint.getTime();
-        const searchStep = 0.001; // 1ms steps backward
-        let impactPoint = null;
-        let impactVelocity = null;
+        distance: riding ? 0 : distance,
+        speed: velocity.magnitude(),
+        delay: riding ? 0 : distance / this.rifleZero.atmosphere.getSpeedOfSound()
+      });
+      this.endCrack(shot, shot.groundTime, position);
+      velocity.delete();
+      position.delete();
+      state.delete();
+      point.delete();
 
-        // Search backward from current time
-        for (let t = currentTime; t >= 0; t -= searchStep)
+      // Ground hit = miss
+      if (this.hud)
+      {
+        this.hud.updateImpactStatus(
         {
-          const optPoint = trajectory.atTime(t);
-          if (optPoint !== undefined && optPoint !== null)
-          {
-            const bulletState = optPoint.getState();
-            const testPos = bulletState.getPosition();
-            if (testPos.y >= 0)
-            {
-              // Found the crossing point - use this position and velocity
-              impactPoint = new btk.Vector3D(testPos.x, 0, testPos.z); // Clamp y to 0
-              const vel = bulletState.getVelocity();
-              impactVelocity = new THREE.Vector3(vel.x, vel.y, vel.z);
-              vel.delete();
-
-              testPos.delete();
-              bulletState.delete();
-              optPoint.delete();
-              break;
-            }
-            testPos.delete();
-            bulletState.delete();
-            optPoint.delete();
-          }
-        }
-
-        // Create dust cloud at impact point
-        if (!impactPoint)
-        {
-          throw new Error('Trajectory search failed to find ground impact point for bullet');
-        }
-
-        this.createDustCloud(impactPoint);
-
-        // Note: No decal mark for ground impacts - dust cloud only
-
-        impactPoint.delete();
-
-        // Update HUD with miss status (ground hit = miss)
-        if (this.hud && shot.alive)
-        {
-          this.hud.updateImpactStatus(
-          {
-            type: 'miss'
-          });
-        }
-
-        // Mark shot as dead (will be disposed by ShotFactory.updateAll)
-        shot.markDead();
+          type: 'miss'
+        });
       }
 
-      lastPos.delete();
-      lastState.delete();
-      lastPoint.delete();
+      // Mark shot as dead (will be disposed by ShotFactory.cleanupDeadShots)
+      shot.markDead(shot.groundTime);
     }
   }
 
@@ -2771,6 +2627,10 @@ class SteelSimulator
 
     this.animationId = requestAnimationFrame(() => this.animate());
 
+    // Let auto quality watch the real frame rate
+    this.quality.frame((frameStartTime - (this.lastFrameTime ?? frameStartTime)) / 1000);
+    this.lastFrameTime = frameStartTime;
+
     // Update time manager
     this.timeManager.update();
     const dt = this.timeManager.getDeltaTime();
@@ -2786,14 +2646,16 @@ class SteelSimulator
     // markDead() set shot.alive=false on impact; updateFlyCam() handles exit cleanly.
     this.updateFlyCam();
 
+    Trace.update(dt);
+    ShotFactory.updateTraces();
     ShotFactory.cleanupDeadShots();
-    ShotFactory.updateAnimations();
 
     SteelTargetFactory.stepPhysics(dt);
     SteelTargetFactory.updateDisplay();
+    ReactiveTargetFactory.update(dt);
 
-    DustCloudFactory.updateAll(dt);
-    this.markerFactory.updateAll(this.windGenerator, dt);
+    DustCloudFactory.updateAll(dt, this.windGenerator);
+    this.markerFactory.updateAll(this.windGenerator, dt, this.scope.getCamera());
 
     // Update hunting targets only if enabled
     if (this.prairieDogsEnabled)
@@ -2808,9 +2670,11 @@ class SteelSimulator
     // Check for long-press focus gesture
     this.checkLongPressFocus();
 
+    // Wind through the grass, drifting clouds, shadows of moving plates
+    this.landscape.update(this.timeManager.getElapsedTime(), this.windGenerator);
+
     // WASD controls removed - scopes are controlled via mouse/pointer lock
 
-    this.spottingScope.render(dt);
     this.scope.render(dt);
 
     // Composite everything to screen
@@ -2974,6 +2838,7 @@ async function startGame()
 {
   if (gameStartInProgress) return;
   gameStartInProgress = true;
+  loadingBar.show('Starting');
   try
   {
     // BTK should already be loaded from DOMContentLoaded, but check just in case
@@ -2997,6 +2862,7 @@ async function startGame()
     // Create new simulator instance
     const canvas = document.getElementById('steelCanvas');
     steelSimulator = new SteelSimulator(canvas, params);
+    loadingBar.reveal(); // Below the settings on a phone
     await steelSimulator.start();
 
     // Update UI
@@ -3019,6 +2885,7 @@ async function startGame()
   }
   finally
   {
+    loadingBar.hide();
     gameStartInProgress = false;
   }
 }
@@ -3027,6 +2894,7 @@ async function restartGame()
 {
   if (gameStartInProgress) return;
   gameStartInProgress = true;
+  loadingBar.show('Starting');
   try
   {
     // Explicitly save current UI values to cookies (in case auto-save didn't fire)
@@ -3053,8 +2921,17 @@ async function restartGame()
   }
   finally
   {
+    loadingBar.hide();
     gameStartInProgress = false;
   }
+}
+
+/** Read the plate reset time, in seconds, keeping it within what the field allows */
+function applyPlateReset()
+{
+  const input = document.getElementById('plateReset');
+  const seconds = parseFloat(input.value);
+  ReactiveTargetFactory.resetSeconds = Number.isFinite(seconds) ? Math.min(600, Math.max(1, seconds)) : Number(DEFAULT_PARAMS.plateReset);
 }
 
 function setupUI()
@@ -3087,6 +2964,7 @@ function setupUI()
     {
       e.preventDefault();
       setDefaultValues();
+      applyPlateReset();
       SettingsCookies.saveAll(); // Explicitly save defaults to cookies
       console.log('[UI] Reset all parameters to defaults and saved to cookies');
     });
@@ -3118,8 +2996,26 @@ function setupUI()
       {
         steelSimulator.opticalEffectsEnabled = enabled;
         if (steelSimulator.scope) steelSimulator.scope.setOpticalEffectsEnabled(enabled);
-        if (steelSimulator.spottingScope) steelSimulator.spottingScope.setOpticalEffectsEnabled(enabled);
       }
+      SettingsCookies.saveAll();
+    });
+  }
+
+  // Time until a fallen plate is back - live
+  const plateResetInput = document.getElementById('plateReset');
+  if (plateResetInput)
+  {
+    plateResetInput.addEventListener('change', applyPlateReset);
+    applyPlateReset();
+  }
+
+  // Graphics level - live, no restart needed
+  const qualitySelect = document.getElementById('quality');
+  if (qualitySelect)
+  {
+    qualitySelect.addEventListener('change', () =>
+    {
+      if (steelSimulator && steelSimulator.quality) steelSimulator.quality.choose(qualitySelect.value);
       SettingsCookies.saveAll();
     });
   }
@@ -3135,7 +3031,6 @@ function setupUI()
       {
         steelSimulator.rangeFinderEnabled = enabled;
         if (steelSimulator.scope) steelSimulator.scope.setRangeFinderEnabled(enabled);
-        if (steelSimulator.spottingScope) steelSimulator.spottingScope.setRangeFinderEnabled(enabled);
       }
       SettingsCookies.saveAll();
     });
@@ -3381,6 +3276,8 @@ document.addEventListener('DOMContentLoaded', async () =>
       startBtn.disabled = true;
       startBtn.textContent = 'Loading...';
     }
+    loadingBar = new LoadingBar();
+    loadingBar.show('Downloading the range');
 
     // Load BTK module first
     if (!window.btk)
@@ -3431,6 +3328,7 @@ document.addEventListener('DOMContentLoaded', async () =>
     });
 
     // Enable start button now that resources are loaded
+    loadingBar.hide();
     if (startBtn)
     {
       startBtn.disabled = false;
@@ -3440,6 +3338,7 @@ document.addEventListener('DOMContentLoaded', async () =>
   catch (error)
   {
     console.error('Failed to initialize:', error);
+    loadingBar?.hide();
     showError('Failed to initialize. Please check the console for details.');
   }
 });

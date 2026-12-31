@@ -6,1183 +6,466 @@ import
 from './config.js';
 import
 {
-  DustCloudFactory
+  GRAVITY,
+  ClothClock,
+  clothMaterial,
+  createPoles,
+  gridIndex,
+  gridNormals,
+  inView,
+  liftAngle,
+  registerPoles,
+  removeMesh
 }
-from './DustCloud.js';
-import
-{
-  ImpactMarkFactory
-}
-from './ImpactMark.js';
+from './WindMarkers.js';
 
 /**
- * GPU-based wind flag with shader-driven animation.
- * Uses static geometry with custom vertex shader for wind deformation.
- * No per-frame C++ calls - just uniform updates.
+ * Wind flags: long tapered pennants, simulated as cloth.
+ *
+ * Each flag is a small grid of points joined by threads. The wind at the flag
+ * and gravity pull on every point, and ripples of pressure run down the cloth,
+ * faster in stronger wind. The pull is aimed so that the flag settles at
+ * liftAngle(), so the angle a shooter reads is set by the wind alone.
  */
-export class WindFlag
+
+const FINE_RANGE = 500; // Closer than this in meters, flags have more points and a smoothed surface
+const DRAG = 3.4; // How quickly air slows the cloth, 1/s
+const ITERATIONS = 3;
+
+/** One flag's cloth. Positions are relative to the middle of its edge at the pole. */
+class Pennant
 {
-  /**
-   * Create a new wind flag
-   * @param {Object} options - Configuration options
-   * @param {Object} options.position - Position in meters (SI units) {x, y, z} (required)
-   * @param {THREE.Scene} options.scene - Three.js scene to add pole/flag to (required)
-   * @param {Object} options.config - Optional flag configuration (uses defaults if not provided)
-   */
-  constructor(options)
+  constructor(columns, rows, size, poleRadius)
+  {
+    this.columns = columns;
+    this.rows = rows;
+    this.size = size;
+    this.poleRadius = poleRadius;
+    this.phase = Math.random() * 100;
+    this.offset = Math.random() * 6.28;
+    this.windX = 0.5;
+    this.windZ = 0;
+    this.trim = 0; // Correction to the pull, radians
+
+    const count = columns * rows;
+    this.now = new Float32Array(count * 3);
+    this.before = new Float32Array(count * 3);
+    this.reach = new Float32Array(count); // Farthest a point can get from the pole, meters
+    const flat = [];
+    for (let i = 0; i < columns; i++)
+    {
+      const t = i / (columns - 1);
+      const width = size.base + (size.tip - size.base) * t;
+      for (let j = 0; j < rows; j++)
+      {
+        const across = (0.5 - j / (rows - 1)) * width;
+        const along = t * size.length;
+        flat.push([along, across]);
+        const p = i * rows + j;
+        this.reach[p] = Math.hypot(along, across - (0.5 - j / (rows - 1)) * size.base) * 1.004;
+        this.now[p * 3] = along * 0.5;
+        this.now[p * 3 + 1] = across - along * 0.86;
+        this.now[p * 3 + 2] = Math.sin(t * 9 + j) * 0.02 * t;
+      }
+    }
+    this.before.set(this.now);
+
+    // Threads, from the pole outward so that pull travels down the flag in one pass
+    const threads = [];
+    const join = (i, j, k, l, stiffness) =>
+    {
+      if (k >= columns || l < 0 || l >= rows) return;
+      const a = i * rows + j,
+        b = k * rows + l;
+      threads.push([a, b, Math.hypot(flat[a][0] - flat[b][0], flat[a][1] - flat[b][1]), stiffness]);
+    };
+    for (let i = 0; i < columns; i++)
+    {
+      for (let j = 0; j < rows; j++)
+      {
+        if (i > 0) join(i, j, i, j + 1, 0.9);
+        join(i, j, i + 1, j, 1);
+        join(i, j, i + 1, j + 1, 0.35);
+        join(i, j, i + 1, j - 1, 0.35);
+        join(i, j, i + 2, j, 0.12); // Keeps it from folding sharply
+      }
+    }
+    this.threadCount = threads.length;
+    this.ends = new Uint16Array(threads.flatMap(thread => [thread[0] * 3, thread[1] * 3]));
+    this.lengths = new Float32Array(threads.map(thread => thread[2]));
+    this.stiffness = new Float32Array(threads.map(thread => thread[3]));
+  }
+
+  /** Move the cloth one step in this wind (m/s) */
+  step(windX, windZ, config)
+  {
+    const h = ClothClock.STEP;
+    const
+    {
+      now,
+      before,
+      columns,
+      rows,
+      size
+    } = this;
+
+    // The air around the flag takes a moment to change
+    const ease = 1 - Math.exp(-h / 0.25);
+    this.windX += (windX - this.windX) * ease;
+    this.windZ += (windZ - this.windZ) * ease;
+    const speed = Math.hypot(this.windX, this.windZ);
+    const dirX = speed > 1e-4 ? this.windX / speed : 1,
+      dirZ = speed > 1e-4 ? this.windZ / speed : 0;
+    const lift = liftAngle(speed, config);
+    // The upright edge at the pole holds the flag a little high, so aim lower until it reads true
+    const tip = ((columns - 1) * rows + (rows >> 1)) * 3,
+      tie = (rows >> 1) * 3;
+    const reads = Math.atan2((now[tip] - now[tie]) * dirX + (now[tip + 2] - now[tie + 2]) * dirZ, now[tie + 1] - now[tip + 1]);
+    this.trim = THREE.MathUtils.clamp(this.trim + (lift - reads) * 0.8 * h, -0.25, 0.25);
+    const angle = lift + this.trim;
+    const strength = lift / (Math.PI / 2);
+
+    // Wind and gravity together, pulling along the lift angle
+    const pull = GRAVITY * (1 + 1.6 * strength) * h * h;
+    const pullX = Math.sin(angle) * dirX * pull,
+      pullY = -Math.cos(angle) * pull,
+      pullZ = Math.sin(angle) * dirZ * pull;
+
+    // Ripples: pressure from side to side, traveling toward the tip
+    const rate = 2 * Math.PI * (0.45 + 0.42 * speed); // rad/s
+    this.phase += rate * h;
+    const ripple = strength * (9 + 7.5 * speed) * h * h;
+    const twist = strength * 7 * h * h;
+    const keep = Math.exp(-DRAG * h);
+    for (let i = 1; i < columns; i++)
+    {
+      const t = i / (columns - 1);
+      const grow = 0.25 + 0.75 * t;
+      for (let j = 0; j < rows; j++)
+      {
+        const across = j / (rows - 1) - 0.5;
+        const push = ripple * grow * (Math.sin(this.phase - t * 7.5 + across * 1.6) + 0.45 * Math.sin(this.phase * 1.63 - t * 12.4 - across * 2.4 + this.offset)) +
+          twist * t * across * 2;
+        const p = (i * rows + j) * 3;
+        const x = now[p],
+          y = now[p + 1],
+          z = now[p + 2];
+        now[p] = x + (x - before[p]) * keep + pullX - dirZ * push;
+        now[p + 1] = y + (y - before[p + 1]) * keep + pullY + 0.25 * push * across;
+        now[p + 2] = z + (z - before[p + 2]) * keep + pullZ + dirX * push;
+        before[p] = x;
+        before[p + 1] = y;
+        before[p + 2] = z;
+      }
+    }
+
+    // The edge at the pole is tied on, facing downwind
+    for (let j = 0; j < rows; j++)
+    {
+      const p = j * 3;
+      before[p] = now[p];
+      before[p + 1] = now[p + 1];
+      before[p + 2] = now[p + 2];
+      now[p] = dirX * this.poleRadius * 1.2;
+      now[p + 1] = (0.5 - j / (rows - 1)) * size.base;
+      now[p + 2] = dirZ * this.poleRadius * 1.2;
+    }
+    for (let k = 0; k < ITERATIONS; k++) this.hold();
+    this.limit();
+  }
+
+  /** Pull every thread back toward its own length */
+  hold()
   {
     const
     {
-      position,
-      scene,
-      config = {}
-    } = options;
-
-    if (!scene) throw new Error('Scene is required');
-    if (!position) throw new Error('Position is required');
-
-    this.scene = scene;
-
-    // Flag configuration
-    this.flagBaseWidth = config.flagBaseWidth ?? Config.WIND_FLAG_CONFIG.flagBaseWidth;
-    this.flagTipWidth = config.flagTipWidth ?? Config.WIND_FLAG_CONFIG.flagTipWidth;
-    this.flagLength = config.flagLength ?? Config.WIND_FLAG_CONFIG.flagLength;
-    this.flagThickness = config.flagThickness ?? Config.WIND_FLAG_CONFIG.flagThickness;
-    this.flagSegments = config.flagSegments ?? Config.WIND_FLAG_CONFIG.flagSegments;
-
-    // Physics parameters (now used in shader)
-    this.flagMinAngle = config.flagMinAngle ?? Config.WIND_FLAG_CONFIG.flagMinAngle;
-    this.flagMaxAngle = config.flagMaxAngle ?? Config.WIND_FLAG_CONFIG.flagMaxAngle;
-    this.flagAngleFlatSpeed = config.flagAngleFlatSpeed ?? Config.WIND_FLAG_CONFIG.flagAngleFlatSpeed;
-    this.flagAngleResponseExp = config.flagAngleResponseExp ?? Config.WIND_FLAG_CONFIG.flagAngleResponseExp;
-    this.flagFlapFrequencyBase = config.flagFlapFrequencyBase ?? Config.WIND_FLAG_CONFIG.flagFlapFrequencyBase;
-    this.flagFlapFrequencyScale = config.flagFlapFrequencyScale ?? Config.WIND_FLAG_CONFIG.flagFlapFrequencyScale;
-    this.flagFlapAmplitude = config.flagFlapAmplitude ?? Config.WIND_FLAG_CONFIG.flagFlapAmplitude;
-    this.flagWaveLength = config.flagWaveLength ?? Config.WIND_FLAG_CONFIG.flagWaveLength;
-
-    // Store pole height for flag positioning (meters)
-    this.poleHeight = Config.WIND_FLAG_CONFIG.poleHeight;
-
-    // Flag attaches at pole top minus half flag base width
-    this.position = new THREE.Vector3(
-      position.x,
-      position.y + this.poleHeight - this.flagBaseWidth / 2,
-      position.z
-    );
-
-    // Track wave phase incrementally to avoid large time * freq issues
-    this.wavePhase = 0;
-
-    // Create pole
-    this.pole = this.createPole(position);
-
-    // Create flag texture
-    this.flagTexture = this.createFlagTexture();
-
-    // Create shader material
-    this.flagMaterial = this.createFlagMaterial();
-
-    // Create static flag geometry
-    this.flagGeometry = this.createStaticFlagGeometry();
-
-    // Create flag mesh - positioned at flag attachment point
-    this.flagMesh = new THREE.Mesh(this.flagGeometry, this.flagMaterial);
-    this.flagMesh.position.copy(this.position);
-    this.flagMesh.castShadow = true;
-    this.flagMesh.receiveShadow = true;
-
-    // Add to scene
-    scene.add(this.pole);
-    scene.add(this.flagMesh);
-  }
-
-  /**
-   * Create pole mesh
-   * @private
-   */
-  createPole(basePosition)
-  {
-    const poleThickness = Config.WIND_FLAG_CONFIG.poleThickness;
-    const poleRadius = poleThickness / 2;
-    const poleGeometry = new THREE.CylinderGeometry(poleRadius, poleRadius, this.poleHeight, 16);
-    const poleMaterial = new THREE.MeshStandardMaterial(
+      now,
+      ends,
+      lengths,
+      stiffness
+    } = this;
+    const tied = this.rows * 3;
+    for (let k = 0; k < this.threadCount; k++)
     {
-      color: 0x606060,
-      metalness: 0.4,
-      roughness: 0.6
-    });
-
-    const pole = new THREE.Mesh(poleGeometry, poleMaterial);
-    pole.position.set(
-      basePosition.x,
-      basePosition.y + this.poleHeight / 2,
-      basePosition.z
-    );
-    pole.castShadow = true;
-    pole.receiveShadow = true;
-
-    return pole;
-  }
-
-  /**
-   * Create flag texture (red/yellow)
-   * @private
-   */
-  createFlagTexture()
-  {
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d');
-
-    // Top half red
-    ctx.fillStyle = '#ff0000';
-    ctx.fillRect(0, 0, 256, 128);
-
-    // Bottom half yellow
-    ctx.fillStyle = '#ffff00';
-    ctx.fillRect(0, 128, 256, 128);
-
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.needsUpdate = true;
-    return texture;
-  }
-
-  /**
-   * Create static flag geometry with segmentT attribute
-   * Geometry is in local space - shader transforms to world position
-   * @private
-   */
-  createStaticFlagGeometry()
-  {
-    const segments = this.flagSegments;
-    const halfThickness = this.flagThickness / 2;
-
-    const positions = [];
-    const uvs = [];
-    const segmentTs = [];
-    const indices = [];
-
-    // Generate vertices for each segment
-    // Local space: X along flag length, Y is top/bottom, Z is front/back
-    for (let i = 0; i < segments; i++)
-    {
-      const t = i / (segments - 1);
-      const halfWidth = this.flagBaseWidth / 2 + (this.flagTipWidth / 2 - this.flagBaseWidth / 2) * t;
-      const x = this.flagLength * t;
-
-      // Front face vertices (z = +halfThickness)
-      // Top front
-      positions.push(x, halfWidth, halfThickness);
-      uvs.push(t, 0.0);
-      segmentTs.push(t);
-
-      // Bottom front
-      positions.push(x, -halfWidth, halfThickness);
-      uvs.push(t, 1.0);
-      segmentTs.push(t);
-
-      // Back face vertices (z = -halfThickness)
-      // Top back
-      positions.push(x, halfWidth, -halfThickness);
-      uvs.push(t, 0.0);
-      segmentTs.push(t);
-
-      // Bottom back
-      positions.push(x, -halfWidth, -halfThickness);
-      uvs.push(t, 1.0);
-      segmentTs.push(t);
+      const a = ends[k * 2],
+        b = ends[k * 2 + 1];
+      const x = now[b] - now[a],
+        y = now[b + 1] - now[a + 1],
+        z = now[b + 2] - now[a + 2];
+      const length = Math.sqrt(x * x + y * y + z * z) + 1e-9;
+      const fix = (length - lengths[k]) / length * stiffness[k];
+      const shareA = a < tied ? 0 : b < tied ? 1 : 0.5,
+        shareB = b < tied ? 0 : a < tied ? 1 : 0.5;
+      now[a] += x * fix * shareA;
+      now[a + 1] += y * fix * shareA;
+      now[a + 2] += z * fix * shareA;
+      now[b] -= x * fix * shareB;
+      now[b + 1] -= y * fix * shareB;
+      now[b + 2] -= z * fix * shareB;
     }
-
-    // Generate indices for front and back faces
-    for (let i = 0; i < segments - 1; i++)
-    {
-      const idx = i * 4;
-
-      // Front face triangles
-      indices.push(idx, idx + 1, idx + 4);
-      indices.push(idx + 1, idx + 5, idx + 4);
-
-      // Back face triangles (reverse winding)
-      indices.push(idx + 2, idx + 6, idx + 3);
-      indices.push(idx + 3, idx + 6, idx + 7);
-    }
-
-    // Side faces (top and bottom edges)
-    for (let i = 0; i < segments - 1; i++)
-    {
-      const idx = i * 4;
-
-      // Top edge
-      indices.push(idx, idx + 4, idx + 2);
-      indices.push(idx + 2, idx + 4, idx + 6);
-
-      // Bottom edge
-      indices.push(idx + 1, idx + 3, idx + 5);
-      indices.push(idx + 3, idx + 7, idx + 5);
-    }
-
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geometry.setAttribute('segmentT', new THREE.Float32BufferAttribute(segmentTs, 1));
-    geometry.setIndex(indices);
-
-    return geometry;
   }
 
-  /**
-   * Create shader material with wind deformation
-   * Uses MeshStandardMaterial with onBeforeCompile for PBR lighting
-   * @private
-   */
-  createFlagMaterial()
+  /** No point gets farther from the pole than the cloth allows, or inside the pole */
+  limit()
   {
-    const material = new THREE.MeshStandardMaterial(
+    const
     {
-      map: this.flagTexture,
-      color: 0xffffff,
-      roughness: 0.8,
-      metalness: 0.0,
-      side: THREE.DoubleSide
-    });
-
-    // Store uniforms for updating
-    this.uniforms = {
-      uWindVector:
+      now,
+      reach,
+      rows
+    } = this;
+    const clear = this.poleRadius * 1.15;
+    for (let k = rows; k < reach.length; k++)
+    {
+      const p = k * 3,
+        tie = (k % rows) * 3;
+      const x = now[p] - now[tie],
+        y = now[p + 1] - now[tie + 1],
+        z = now[p + 2] - now[tie + 2];
+      const far = Math.sqrt(x * x + y * y + z * z);
+      if (far > reach[k])
       {
-        value: new THREE.Vector3(0, 0, 0)
-      },
-      uWavePhase:
-      {
-        value: 0
-      }, // Accumulated phase, not time
-      uFlagLength:
-      {
-        value: this.flagLength
-      },
-      uMinAngle:
-      {
-        value: this.flagMinAngle
-      },
-      uMaxAngle:
-      {
-        value: this.flagMaxAngle
-      },
-      uAngleFlatSpeed:
-      {
-        value: this.flagAngleFlatSpeed
-      },
-      uAngleResponseExp:
-      {
-        value: this.flagAngleResponseExp
-      },
-      uFlapAmplitude:
-      {
-        value: this.flagFlapAmplitude
-      },
-      uWaveLength:
-      {
-        value: this.flagWaveLength
+        const scale = reach[k] / far;
+        now[p] = now[tie] + x * scale;
+        now[p + 1] = now[tie + 1] + y * scale;
+        now[p + 2] = now[tie + 2] + z * scale;
       }
-    };
-
-    material.onBeforeCompile = (shader) =>
-    {
-      // Add uniforms
-      shader.uniforms.uWindVector = this.uniforms.uWindVector;
-      shader.uniforms.uWavePhase = this.uniforms.uWavePhase;
-      shader.uniforms.uFlagLength = this.uniforms.uFlagLength;
-      shader.uniforms.uMinAngle = this.uniforms.uMinAngle;
-      shader.uniforms.uMaxAngle = this.uniforms.uMaxAngle;
-      shader.uniforms.uAngleFlatSpeed = this.uniforms.uAngleFlatSpeed;
-      shader.uniforms.uAngleResponseExp = this.uniforms.uAngleResponseExp;
-      shader.uniforms.uFlapAmplitude = this.uniforms.uFlapAmplitude;
-      shader.uniforms.uWaveLength = this.uniforms.uWaveLength;
-
-      // Vertex shader: add attribute and uniforms
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <common>',
-        `
-        #include <common>
-        
-        attribute float segmentT;
-        
-        uniform vec3 uWindVector;
-        uniform float uWavePhase;  // Pre-accumulated phase (0 to 2π)
-        uniform float uFlagLength;
-        uniform float uMinAngle;
-        uniform float uMaxAngle;
-        uniform float uAngleFlatSpeed;
-        uniform float uAngleResponseExp;
-        uniform float uFlapAmplitude;
-        uniform float uWaveLength;
-        `
-      );
-
-      // Vertex shader: deform in local space, let Three.js handle world transform
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `
-        #include <begin_vertex>
-        
-        // Extract horizontal wind components
-        float windX = uWindVector.x;  // Crossrange
-        float windZ = -uWindVector.z; // Downrange (BTK convention)
-        float windSpeed = sqrt(windX * windX + windZ * windZ);
-        float windSpeedMph = windSpeed * 2.237; // m/s to mph
-        
-        // Wind direction (atan2 of horizontal components)
-        float windDir = windSpeed > 0.001 ? atan(windZ, windX) : 0.0;
-        
-        // Concave angle response: angle = min + span * clamp(v/flatSpeed,0,1)^exp
-        float angleSpan = uMaxAngle - uMinAngle;
-        float angleDeg = uMinAngle + angleSpan * pow(clamp(windSpeedMph / uAngleFlatSpeed, 0.0, 1.0), uAngleResponseExp);
-        float angleRad = angleDeg * 0.01745329; // deg to rad
-        
-        // Local space: X = along flag, Y = width, Z = thickness
-        float localX = position.x; // 0 to flagLength
-        float localY = position.y; // -halfWidth to +halfWidth  
-        float localZ = position.z; // -halfThickness to +halfThickness
-        float t = segmentT;
-        
-        // Direction vectors for rotating flag into wind direction
-        float cosDir = cos(windDir);
-        float sinDir = sin(windDir);
-        float cosPitch = cos(angleRad);
-        float sinPitch = sin(angleRad);
-        
-        // Wave/flapping animation - phase is pre-accumulated in JS to avoid time*freq jumps
-        float waveArg = uWavePhase + t * uWaveLength * 6.28318;
-        float waveOffset = sin(waveArg) * uFlapAmplitude * t;
-        
-        // Deform in LOCAL space:
-        // 1. Start with base position along flag
-        // 2. Apply pitch (tilt down based on wind)
-        // 3. Rotate into wind direction
-        // 4. Add wave perpendicular to wind direction
-        
-        // Position after pitch rotation (rotate around horizontal axis perpendicular to wind)
-        // Pitch rotates the flag down from vertical
-        float pitchedX = localX * sinPitch;  // Horizontal extension
-        float pitchedY = -localX * cosPitch; // Vertical droop
-        
-        // Rotate into wind direction (around Y axis)
-        float rotatedX = pitchedX * cosDir + waveOffset * sinDir;
-        float rotatedY = pitchedY + localY; // Add width offset
-        float rotatedZ = -pitchedX * sinDir + waveOffset * cosDir + localZ;
-        
-        // Final local position
-        transformed = vec3(rotatedX, rotatedY, rotatedZ);
-        `
-      );
-
-      // Also override normal calculation to account for wave deformation
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <beginnormal_vertex>',
-        `
-        // Compute deformed normal in local space
-        
-        // Recompute wind parameters (same as above)
-        float nWindX = uWindVector.x;
-        float nWindZ = -uWindVector.z;
-        float nWindSpeed = sqrt(nWindX * nWindX + nWindZ * nWindZ);
-        float nWindSpeedMph = nWindSpeed * 2.237;
-        float nWindDir = nWindSpeed > 0.001 ? atan(nWindZ, nWindX) : 0.0;
-        
-        float nAngleSpan = uMaxAngle - uMinAngle;
-        float nAngleDeg = uMinAngle + nAngleSpan * pow(clamp(nWindSpeedMph / uAngleFlatSpeed, 0.0, 1.0), uAngleResponseExp);
-        float nAngleRad = nAngleDeg * 0.01745329;
-        
-        float nCosDir = cos(nWindDir);
-        float nSinDir = sin(nWindDir);
-        float nCosPitch = cos(nAngleRad);
-        float nSinPitch = sin(nAngleRad);
-        
-        // Use pre-accumulated phase from JS
-        float nWaveArg = uWavePhase + segmentT * uWaveLength * 6.28318;
-        
-        // Derivative of wave offset with respect to t (along flag)
-        float dWave = cos(nWaveArg) * uFlapAmplitude * uWaveLength * 6.28318 * segmentT
-                    + sin(nWaveArg) * uFlapAmplitude;
-        
-        // Tangent along flag (derivative of position with respect to t)
-        vec3 localTangent;
-        localTangent.x = nSinPitch * nCosDir + dWave * nSinDir;
-        localTangent.y = -nCosPitch;
-        localTangent.z = -nSinPitch * nSinDir + dWave * nCosDir;
-        localTangent = normalize(localTangent);
-        
-        // Bitangent is the width direction (Y axis in local space)
-        vec3 localBitangent = vec3(0.0, 1.0, 0.0);
-        
-        // Normal = tangent × bitangent
-        vec3 objectNormal = normalize(cross(localTangent, localBitangent));
-        
-        // Flip for back face (negative Z in local space)
-        if (position.z < 0.0) {
-          objectNormal = -objectNormal;
-        }
-        `
-      );
-
-      // Fragment shader: use Three.js's normal pipeline (no custom injection needed)
-      // The vertex shader sets objectNormal which flows through normalMatrix automatically
-    };
-
-    return material;
-  }
-
-  /**
-   * Update flag based on wind
-   * @param {Object} windGenerator - BTK WindGenerator instance
-   * @param {number} deltaTime - Time step in seconds
-   */
-  update(windGenerator, deltaTime)
-  {
-    if (!windGenerator) return;
-
-    // Sample wind at flag position
-    const wind = windGenerator.sample(this.position.x, this.position.y, this.position.z);
-
-    // Calculate horizontal wind speed for frequency
-    const windX = wind.x;
-    const windZ = -wind.z;
-    const windSpeed = Math.sqrt(windX * windX + windZ * windZ);
-    const windSpeedMph = windSpeed * 2.237; // m/s to mph
-
-    // Calculate flap frequency based on wind speed
-    const flapFreq = this.flagFlapFrequencyBase + windSpeedMph * this.flagFlapFrequencyScale;
-
-    // Accumulate phase incrementally (avoids time*freq jumps when freq changes)
-    this.wavePhase += flapFreq * deltaTime * 2 * Math.PI;
-
-    // Wrap to 0-2π to avoid floating point issues
-    this.wavePhase = this.wavePhase % (2 * Math.PI);
-
-    // Update uniforms
-    this.uniforms.uWindVector.value.set(wind.x, wind.y, wind.z);
-    this.uniforms.uWavePhase.value = this.wavePhase;
-
-    // Clean up C++ object
-    wind.delete();
-  }
-
-  /**
-   * Get the pole mesh for collision detection
-   * @returns {THREE.Mesh}
-   */
-  getPoleMesh()
-  {
-    return this.pole;
-  }
-
-  /**
-   * Register pole with the impact detector
-   * @param {ImpactDetector} impactDetector - The impact detector to register with
-   */
-  registerWithImpactDetector(impactDetector)
-  {
-    if (!impactDetector || !this.pole) return;
-
-    // Clone geometry and apply world transform
-    const transformedGeometry = this.pole.geometry.clone();
-    this.pole.updateMatrixWorld();
-    transformedGeometry.applyMatrix4(this.pole.matrixWorld);
-
-    impactDetector.addMeshFromGeometry(
-      transformedGeometry,
+      const out = Math.hypot(now[p], now[p + 2]);
+      if (out < clear)
       {
-        name: 'FlagPole',
-        soundName: 'ricochet',
-        mesh: this.pole,
-        onImpact: (impactPosition, normal, velocity, scene, windGenerator, targetMesh) =>
-        {
-          const pos = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
-
-          // Small metal dust puff
-          DustCloudFactory.create(
-          {
-            position: pos,
-            color: Config.METAL_FRAME_DUST_CONFIG.color,
-            initialRadius: Config.METAL_FRAME_DUST_CONFIG.initialRadius,
-            growthRate: Config.METAL_FRAME_DUST_CONFIG.growthRate,
-            particleDiameter: Config.METAL_FRAME_DUST_CONFIG.particleDiameter
-          });
-
-          // Small dark impact mark
-          ImpactMarkFactory.create(
-          {
-            position: pos,
-            normal: normal,
-            mesh: targetMesh,
-            color: 0x2a2a2a,
-            size: 0.2
-          });
-        }
-      }
-    );
-  }
-
-  /**
-   * Dispose of resources
-   */
-  dispose()
-  {
-    if (this.pole)
-    {
-      this.scene.remove(this.pole);
-      this.pole.geometry.dispose();
-      this.pole.material.dispose();
-    }
-
-    if (this.flagMesh)
-    {
-      this.scene.remove(this.flagMesh);
-      this.flagGeometry.dispose();
-      this.flagMaterial.dispose();
-      if (this.flagTexture)
-      {
-        this.flagTexture.dispose();
+        const scale = clear / (out || 1);
+        now[p] = out ? now[p] * scale : clear;
+        now[p + 2] *= scale;
       }
     }
   }
 }
 
-/**
- * Factory class for managing instanced wind flags
- * Uses a single InstancedMesh for all flags with per-instance attributes
- */
+/** Catmull-Rom halfway between b and c */
+const halfway = (a, b, c, d) => (9 * (b + c) - a - d) / 16;
+
 export class WindFlagFactory
 {
-  static flagData = []; // Per-flag data: { position, wavePhase }
-  static poleMesh = null; // InstancedMesh for poles
-  static flagMesh = null; // InstancedMesh for flags
-  static scene = null;
+  static flags = []; // { base, position, cloth, firstVertex, columns, rows, fine }
   static config = null;
-
-  // Instance attribute buffers
-  static instancePositions = null;
-  static instanceWindVectors = null;
-  static instanceWavePhases = null;
+  static poleMesh = null; // InstancedMesh for poles
+  static flagMesh = null; // One mesh holding every flag
+  static clock = null;
 
   /**
    * Create all flags at specified positions
    * @param {THREE.Scene} scene - Three.js scene
-   * @param {Array} positions - Array of {x, y, z} positions
-   * @param {Object} config - Optional flag configuration
+   * @param {Array} positions - Array of {x, y, z} ground positions (meters)
+   * @param {Object} uniforms - Landscape uniforms, for light and shadow
    */
-  static createFlagsAtPositions(scene, positions, config = {})
+  static createFlagsAtPositions(scene, positions, uniforms)
   {
-    console.log(`[WindFlagFactory] createFlagsAtPositions called with ${positions.length} positions`);
-
-    // Clear existing
     this.deleteAll();
-    this.scene = scene;
-
-    const numFlags = positions.length;
-    if (numFlags === 0)
+    if (positions.length === 0)
     {
       console.warn('[WindFlagFactory] No positions provided');
       return;
     }
 
-    // Store flag configuration
+    const c = Config.WIND_FLAG_CONFIG;
     this.config = {
-      flagBaseWidth: config.flagBaseWidth ?? Config.WIND_FLAG_CONFIG.flagBaseWidth,
-      flagTipWidth: config.flagTipWidth ?? Config.WIND_FLAG_CONFIG.flagTipWidth,
-      flagLength: config.flagLength ?? Config.WIND_FLAG_CONFIG.flagLength,
-      flagThickness: config.flagThickness ?? Config.WIND_FLAG_CONFIG.flagThickness,
-      flagSegments: config.flagSegments ?? Config.WIND_FLAG_CONFIG.flagSegments,
-      flagMinAngle: config.flagMinAngle ?? Config.WIND_FLAG_CONFIG.flagMinAngle,
-      flagMaxAngle: config.flagMaxAngle ?? Config.WIND_FLAG_CONFIG.flagMaxAngle,
-      flagAngleFlatSpeed: config.flagAngleFlatSpeed ?? Config.WIND_FLAG_CONFIG.flagAngleFlatSpeed,
-      flagAngleResponseExp: config.flagAngleResponseExp ?? Config.WIND_FLAG_CONFIG.flagAngleResponseExp,
-      flagFlapFrequencyBase: config.flagFlapFrequencyBase ?? Config.WIND_FLAG_CONFIG.flagFlapFrequencyBase,
-      flagFlapFrequencyScale: config.flagFlapFrequencyScale ?? Config.WIND_FLAG_CONFIG.flagFlapFrequencyScale,
-      flagFlapAmplitude: config.flagFlapAmplitude ?? Config.WIND_FLAG_CONFIG.flagFlapAmplitude,
-      flagWaveLength: config.flagWaveLength ?? Config.WIND_FLAG_CONFIG.flagWaveLength,
-      flagFurlBase: config.flagFurlBase ?? Config.WIND_FLAG_CONFIG.flagFurlBase,
-      flagFurlWave: config.flagFurlWave ?? Config.WIND_FLAG_CONFIG.flagFurlWave,
-      poleHeight: Config.WIND_FLAG_CONFIG.poleHeight,
-      poleThickness: Config.WIND_FLAG_CONFIG.poleThickness
+      minAngle: c.flagMinAngle,
+      maxAngle: c.flagMaxAngle,
+      flatSpeed: c.flagAngleFlatSpeed,
+      responseExp: c.flagAngleResponseExp,
+      poleHeight: c.poleHeight,
+      poleThickness: c.poleThickness
     };
+    const size = {
+      length: c.flagLength,
+      base: c.flagBaseWidth,
+      tip: c.flagTipWidth
+    };
+    this.reach = size.length + size.base;
+    this.clock = new ClothClock();
 
-    // Initialize flag data
-    this.flagData = positions.map(pos => (
+    let vertices = 0;
+    const uvs = [],
+      index = [];
+    this.flags = positions.map(base =>
     {
-      position: new THREE.Vector3(
-        pos.x,
-        pos.y + this.config.poleHeight - this.config.flagBaseWidth / 2,
-        pos.z
-      ),
-      polePosition: new THREE.Vector3(
-        pos.x,
-        pos.y + this.config.poleHeight / 2,
-        pos.z
-      ),
-      wavePhase: Math.random() * Math.PI * 2 // Random initial phase
-    }));
-
-    // Create instanced poles
-    this.createInstancedPoles(scene, numFlags);
-
-    // Create instanced flags
-    this.createInstancedFlags(scene, numFlags);
-  }
-
-  /**
-   * Create instanced pole mesh
-   */
-  static createInstancedPoles(scene, numFlags)
-  {
-    const poleRadius = this.config.poleThickness / 2;
-    const poleGeometry = new THREE.CylinderGeometry(poleRadius, poleRadius, this.config.poleHeight, 16);
-    const poleMaterial = new THREE.MeshStandardMaterial(
-    {
-      color: 0x606060,
-      metalness: 0.4,
-      roughness: 0.6
+      const fine = Math.hypot(base.x, base.z) < FINE_RANGE;
+      const cloth = fine ? new Pennant(17, 5, size, c.poleThickness / 2) : new Pennant(11, 4, size, c.poleThickness / 2);
+      const columns = fine ? cloth.columns * 2 - 1 : cloth.columns,
+        rows = fine ? cloth.rows * 2 - 1 : cloth.rows;
+      const flag = {
+        base: new THREE.Vector3(base.x, base.y, base.z),
+        position: new THREE.Vector3(base.x, base.y + c.poleHeight - c.flagBaseWidth / 2, base.z),
+        cloth,
+        fine,
+        columns,
+        rows,
+        firstVertex: vertices
+      };
+      gridIndex(index, vertices, columns, rows);
+      for (let i = 0; i < columns; i++)
+        for (let j = 0; j < rows; j++) uvs.push(i / (columns - 1), 1 - j / (rows - 1));
+      vertices += columns * rows;
+      return flag;
     });
 
-    this.poleMesh = new THREE.InstancedMesh(poleGeometry, poleMaterial, numFlags);
-    this.poleMesh.castShadow = true;
-    this.poleMesh.receiveShadow = true;
-
-    const matrix = new THREE.Matrix4();
-    for (let i = 0; i < numFlags; i++)
-    {
-      const pos = this.flagData[i].polePosition;
-      matrix.makeTranslation(pos.x, pos.y, pos.z);
-      this.poleMesh.setMatrixAt(i, matrix);
-    }
-    this.poleMesh.instanceMatrix.needsUpdate = true;
-
-    scene.add(this.poleMesh);
-  }
-
-  /**
-   * Create instanced flag mesh with per-instance attributes
-   */
-  static createInstancedFlags(scene, numFlags)
-  {
-    // Create shared flag geometry
-    const geometry = this.createFlagGeometry();
-
-    // Create per-instance attribute buffers (wind and phase only - position via matrix)
-    this.instanceWindVectors = new Float32Array(numFlags * 3);
-    this.instanceWavePhases = new Float32Array(numFlags);
-
-    // Initialize default wind (small value so flags hang down)
-    for (let i = 0; i < numFlags; i++)
-    {
-      // Default small wind so flags aren't invisible (zero wind = zero angle)
-      this.instanceWindVectors[i * 3] = 0.1;
-      this.instanceWindVectors[i * 3 + 1] = 0;
-      this.instanceWindVectors[i * 3 + 2] = 0;
-
-      this.instanceWavePhases[i] = this.flagData[i].wavePhase;
-    }
-
-    // Add instance attributes to geometry (no instancePosition - use matrix instead)
-    geometry.setAttribute('instanceWindVector', new THREE.InstancedBufferAttribute(this.instanceWindVectors, 3));
-    geometry.setAttribute('instanceWavePhase', new THREE.InstancedBufferAttribute(this.instanceWavePhases, 1));
-
-    // Create material with instanced shader
-    const material = this.createInstancedMaterial();
-
-    // Set bounding sphere for a SINGLE flag at max extension
-    // Three.js will use this + instance matrix for per-instance frustum culling
-    // Must account for length, width, and wave amplitude in 3D space
-    const halfMaxWidth = Math.max(this.config.flagBaseWidth, this.config.flagTipWidth) * 0.5;
-    const maxWave = this.config.flagFlapAmplitude;
-
-    // True bounding sphere radius = diagonal of 3D box (length, width, amplitude)
-    const radius = Math.sqrt(
-      this.config.flagLength * this.config.flagLength +
-      halfMaxWidth * halfMaxWidth +
-      maxWave * maxWave
-    );
-
-    // Add 10% safety margin for high-wind deformation
-    geometry.boundingSphere = new THREE.Sphere(
-      new THREE.Vector3(0, 0, 0), // Centered at flag attachment point
-      radius * 1.1 // Radius covers max flag extension in any direction
-    );
-
-    // Create instanced mesh
-    this.flagMesh = new THREE.InstancedMesh(geometry, material, numFlags);
-    this.flagMesh.castShadow = true;
-    this.flagMesh.receiveShadow = true;
-    this.flagMesh.raycast = () =>
-    {}; // Disable raycaster interaction
-
-    // Set instance matrices to position each flag
-    const matrix = new THREE.Matrix4();
-    for (let i = 0; i < numFlags; i++)
-    {
-      const pos = this.flagData[i].position;
-      matrix.makeTranslation(pos.x, pos.y, pos.z);
-      this.flagMesh.setMatrixAt(i, matrix);
-    }
-    this.flagMesh.instanceMatrix.needsUpdate = true;
-
-    scene.add(this.flagMesh);
-
-    console.log(`[WindFlagFactory] Created ${numFlags} instanced flags`);
-  }
-
-  /**
-   * Create static flag geometry with segmentT attribute
-   */
-  static createFlagGeometry()
-  {
-    const segments = this.config.flagSegments;
-    const halfThickness = this.config.flagThickness / 2;
-
-    const positions = [];
-    const uvs = [];
-    const segmentTs = [];
-    const indices = [];
-
-    for (let i = 0; i < segments; i++)
-    {
-      const t = i / (segments - 1);
-      const halfWidth = this.config.flagBaseWidth / 2 + (this.config.flagTipWidth / 2 - this.config.flagBaseWidth / 2) * t;
-      const x = this.config.flagLength * t;
-
-      // Front face vertices
-      positions.push(x, halfWidth, halfThickness);
-      uvs.push(t, 0.0);
-      segmentTs.push(t);
-
-      positions.push(x, -halfWidth, halfThickness);
-      uvs.push(t, 1.0);
-      segmentTs.push(t);
-
-      // Back face vertices
-      positions.push(x, halfWidth, -halfThickness);
-      uvs.push(t, 0.0);
-      segmentTs.push(t);
-
-      positions.push(x, -halfWidth, -halfThickness);
-      uvs.push(t, 1.0);
-      segmentTs.push(t);
-    }
-
-    // Front and back face indices
-    for (let i = 0; i < segments - 1; i++)
-    {
-      const idx = i * 4;
-      indices.push(idx, idx + 1, idx + 4);
-      indices.push(idx + 1, idx + 5, idx + 4);
-      indices.push(idx + 2, idx + 6, idx + 3);
-      indices.push(idx + 3, idx + 6, idx + 7);
-    }
-
-    // Side faces
-    for (let i = 0; i < segments - 1; i++)
-    {
-      const idx = i * 4;
-      indices.push(idx, idx + 4, idx + 2);
-      indices.push(idx + 2, idx + 4, idx + 6);
-      indices.push(idx + 1, idx + 3, idx + 5);
-      indices.push(idx + 3, idx + 7, idx + 5);
-    }
-
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    for (const name of ['position', 'normal'])
+      geometry.setAttribute(name, new THREE.BufferAttribute(new Float32Array(vertices * 3), 3).setUsage(THREE.DynamicDrawUsage));
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geometry.setAttribute('segmentT', new THREE.Float32BufferAttribute(segmentTs, 1));
-    geometry.setIndex(indices);
-    geometry.computeVertexNormals();
+    geometry.setIndex(index);
+    this.flagMesh = new THREE.Mesh(geometry, clothMaterial(this.createFlagTexture(), uniforms, 1));
+    this.flagMesh.frustumCulled = false;
+    this.flagMesh.raycast = () =>
+    {}; // Focus on what is behind the cloth
+    scene.add(this.flagMesh);
+    this.poleMesh = createPoles(scene, positions, c.poleHeight, c.poleThickness, uniforms);
 
-    console.log(`[WindFlagFactory] Created flag geometry: ${positions.length / 3} vertices, ${indices.length / 3} triangles`);
-
-    return geometry;
+    // Let them settle, so nothing drops into place on the first frame
+    for (const flag of this.flags)
+    {
+      for (let i = 0; i < 90; i++) flag.cloth.step(0.5, 0, this.config);
+      this.draw(flag, 1);
+    }
   }
 
-  /**
-   * Create flag texture
-   */
+  /** Yellow over red, with hems, a seam and the canvas band at the pole */
   static createFlagTexture()
   {
     const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
+    canvas.width = 512;
+    canvas.height = 128;
     const ctx = canvas.getContext('2d');
-
-    ctx.fillStyle = '#ff0000';
-    ctx.fillRect(0, 0, 256, 128);
-    ctx.fillStyle = '#ffff00';
-    ctx.fillRect(0, 128, 256, 128);
-
+    ctx.fillStyle = '#f2c200';
+    ctx.fillRect(0, 0, 512, 64);
+    ctx.fillStyle = '#cf1212';
+    ctx.fillRect(0, 64, 512, 64);
+    // Doubled cloth at the edges looks darker
+    ctx.fillStyle = 'rgba(40, 10, 0, 0.20)';
+    ctx.fillRect(0, 0, 512, 5);
+    ctx.fillRect(0, 123, 512, 5);
+    ctx.fillRect(0, 62, 512, 4);
+    ctx.fillRect(505, 0, 7, 128);
+    ctx.fillStyle = '#d9d3c4';
+    ctx.fillRect(0, 0, 11, 128);
+    ctx.fillStyle = '#5b4a22';
+    for (const y of [10, 64, 118]) ctx.fillRect(3, y - 3, 5, 6);
     const texture = new THREE.CanvasTexture(canvas);
-    texture.needsUpdate = true;
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
     return texture;
   }
 
   /**
-   * Create instanced material with per-instance wind and phase
-   */
-  static createInstancedMaterial()
-  {
-    const texture = this.createFlagTexture();
-
-    const material = new THREE.MeshStandardMaterial(
-    {
-      map: texture,
-      color: 0xffffff,
-      roughness: 0.8,
-      metalness: 0.0,
-      side: THREE.DoubleSide
-    });
-
-    const cfg = this.config;
-
-    material.onBeforeCompile = (shader) =>
-    {
-      // Add uniforms (shared across all instances)
-      shader.uniforms.uFlagLength = {
-        value: cfg.flagLength
-      };
-      shader.uniforms.uMinAngle = {
-        value: cfg.flagMinAngle
-      };
-      shader.uniforms.uMaxAngle = {
-        value: cfg.flagMaxAngle
-      };
-      shader.uniforms.uAngleFlatSpeed = {
-        value: cfg.flagAngleFlatSpeed
-      };
-      shader.uniforms.uAngleResponseExp = {
-        value: cfg.flagAngleResponseExp
-      };
-      shader.uniforms.uFlapAmplitude = {
-        value: cfg.flagFlapAmplitude
-      };
-      shader.uniforms.uWaveLength = {
-        value: cfg.flagWaveLength
-      };
-      shader.uniforms.uFurlBase = {
-        value: cfg.flagFurlBase
-      };
-      shader.uniforms.uFurlWave = {
-        value: cfg.flagFurlWave
-      };
-
-      // Vertex shader: add attributes, uniforms, and helper function
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <common>',
-        `
-        #include <common>
-        
-        attribute float segmentT;
-        attribute vec3 instanceWindVector;
-        attribute float instanceWavePhase;
-        
-        uniform float uFlagLength;
-        uniform float uMinAngle;
-        uniform float uMaxAngle;
-        uniform float uAngleFlatSpeed;
-        uniform float uAngleResponseExp;
-        uniform float uFlapAmplitude;
-        uniform float uWaveLength;
-        uniform float uFurlBase;   // steady roll root->tip (radians)
-        uniform float uFurlWave;   // travelling furl flutter (radians)
-
-        // Helper function to compute deformed position at given local coordinates
-        vec3 computeDeformedPosition(float localX, float localY, float localZ, float t) {
-          // Extract wind parameters
-          float windX = instanceWindVector.x;
-          float windZ = -instanceWindVector.z;
-          float windSpeed = sqrt(windX * windX + windZ * windZ);
-          float windSpeedMph = windSpeed * 2.237;
-
-          float windDir = windSpeed > 0.001 ? atan(windZ, windX) : 0.0;
-
-          float angleSpan = uMaxAngle - uMinAngle;
-          float angleDeg = uMinAngle + angleSpan * pow(clamp(windSpeedMph / uAngleFlatSpeed, 0.0, 1.0), uAngleResponseExp);
-          float angleRad = angleDeg * 0.01745329;
-
-          float cosDir = cos(windDir);
-          float sinDir = sin(windDir);
-          float cosPitch = cos(angleRad);
-          float sinPitch = sin(angleRad);
-
-          // Quadratic bending: more curvature toward tip
-          float xNorm = localX / uFlagLength;
-          float bend = xNorm * xNorm;  // Quadratic curvature
-
-          // Wave/flapping animation
-          float waveArg = instanceWavePhase + t * uWaveLength * 6.28318;
-          float waveOffset = sin(waveArg) * uFlapAmplitude * t;
-
-          // Furl: roll the cross-section (width localY, thickness localZ) about
-          // the length axis, accumulating root->tip with a travelling flutter,
-          // scaled by wind strength so the flag hangs flat when calm and furls
-          // into a 3D form when blowing. Width -> vertical (W), out-of-plane ->
-          // horizontal perpendicular to the wind (N).
-          float windFactor = clamp(angleDeg / 60.0, 0.0, 1.0);
-          float furl = (uFurlBase * t + uFurlWave * sin(waveArg) * t) * windFactor;
-          float cf = cos(furl);
-          float sf = sin(furl);
-          float widthCoord = localY * cf - localZ * sf;
-          float outOfPlane = localY * sf + localZ * cf + waveOffset;
-
-          // Apply quadratic pitch
-          float pitchedX = bend * uFlagLength * sinPitch;
-          float pitchedY = bend * uFlagLength * -cosPitch;
-
-          // Rotate into wind direction; place furled cross-section on the frame
-          float rotatedX = pitchedX * cosDir + outOfPlane * sinDir;
-          float rotatedY = pitchedY + widthCoord;
-          float rotatedZ = -pitchedX * sinDir + outOfPlane * cosDir;
-
-          return vec3(rotatedX, rotatedY, rotatedZ);
-        }
-        `
-      );
-
-      // Vertex shader: deform based on per-instance wind and phase
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `
-        #include <begin_vertex>
-        
-        float localX = position.x;
-        float localY = position.y;
-        float localZ = position.z;
-        float t = segmentT;
-        
-        // Local deformed position - instance matrix handles world position
-        transformed = computeDeformedPosition(localX, localY, localZ, t);
-        `
-      );
-
-      // Normal calculation: compute tangent and bitangent from deformed geometry
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <beginnormal_vertex>',
-        `
-        // Use same variables declared in begin_vertex
-        float nLocalX = position.x;
-        float nLocalY = position.y;
-        float nLocalZ = position.z;
-        float nT = segmentT;
-        
-        // Compute deformed position at current point
-        vec3 p = computeDeformedPosition(nLocalX, nLocalY, nLocalZ, nT);
-        
-        // Compute tangent along flag length - step in physical space (localX)
-        // This keeps tangent calculation resolution-independent
-        float dx = uFlagLength * 0.001;
-        float tNext = clamp(nT + 0.001, 0.0, 1.0);
-        vec3 pt = computeDeformedPosition(nLocalX + dx, nLocalY, nLocalZ, tNext);
-        vec3 tangent = normalize(pt - p);
-        
-        // Compute bitangent along flag width - step in physical space (localY)
-        float dy = 0.001;
-        vec3 py = computeDeformedPosition(nLocalX, nLocalY + dy, nLocalZ, nT);
-        vec3 bitangent = normalize(py - p);
-        
-        // Normal = tangent × bitangent
-        // Let Three.js handle front/back facing via gl_FrontFacing in fragment shader
-        vec3 objectNormal = normalize(cross(tangent, bitangent));
-        `
-      );
-    };
-
-    return material;
-  }
-
-  /**
-   * Update all flags - samples wind and updates instance attributes
+   * Move every flag with the wind where it stands
    * @param {Object} windGenerator - BTK WindGenerator instance
    * @param {number} deltaTime - Time step in seconds
+   * @param {THREE.Camera} camera - Flags outside its picture are only kept roughly up to date
    */
-  static updateAll(windGenerator, deltaTime)
+  static updateAll(windGenerator, deltaTime, camera)
   {
     if (!this.flagMesh || !windGenerator) return;
-
-    const numFlags = this.flagData.length;
-    const cfg = this.config;
-
-    for (let i = 0; i < numFlags; i++)
+    const clock = this.clock;
+    clock.advance(deltaTime);
+    let changed = false;
+    this.flags.forEach((flag, i) =>
     {
-      const data = this.flagData[i];
-
-      // Sample wind at flag position
-      const wind = windGenerator.sample(data.position.x, data.position.y, data.position.z);
-
-      // Update wind vector attribute
-      this.instanceWindVectors[i * 3] = wind.x;
-      this.instanceWindVectors[i * 3 + 1] = wind.y;
-      this.instanceWindVectors[i * 3 + 2] = wind.z;
-
-      // Calculate frequency and update phase
-      const windX = wind.x;
-      const windZ = -wind.z;
-      const windSpeed = Math.sqrt(windX * windX + windZ * windZ);
-      const windSpeedMph = windSpeed * 2.237;
-      const flapFreq = cfg.flagFlapFrequencyBase + windSpeedMph * cfg.flagFlapFrequencyScale;
-
-      data.wavePhase += flapFreq * deltaTime * 2 * Math.PI;
-      data.wavePhase = data.wavePhase % (2 * Math.PI);
-      this.instanceWavePhases[i] = data.wavePhase;
-
-      wind.delete();
-    }
-
-    // Update GPU buffers
-    this.flagMesh.geometry.attributes.instanceWindVector.needsUpdate = true;
-    this.flagMesh.geometry.attributes.instanceWavePhase.needsUpdate = true;
+      const visible = inView(camera, flag.position, this.reach);
+      if (!visible && (clock.frame + i) % 6 !== 0) return;
+      const steps = visible ? clock.steps : 1;
+      if (steps > 0)
+      {
+        const wind = windGenerator.sample(flag.position.x, flag.position.y, flag.position.z);
+        const x = wind.x,
+          z = wind.z;
+        wind.delete();
+        for (let k = 0; k < steps; k++) flag.cloth.step(x, z, this.config);
+      }
+      if (!visible) return;
+      this.draw(flag, clock.between);
+      changed = true;
+    });
+    if (!changed) return;
+    this.flagMesh.geometry.attributes.position.needsUpdate = true;
+    this.flagMesh.geometry.attributes.normal.needsUpdate = true;
   }
 
-  /**
-   * Delete all flags
-   */
-  static deleteAll()
+  /** Write a flag's surface into the mesh, part way between its last two steps */
+  static draw(flag, between)
   {
-    if (this.poleMesh && this.scene)
+    const positions = this.flagMesh.geometry.attributes.position.array;
+    const normals = this.flagMesh.geometry.attributes.normal.array;
+    const
     {
-      this.scene.remove(this.poleMesh);
-      this.poleMesh.geometry.dispose();
-      this.poleMesh.material.dispose();
-      this.poleMesh = null;
-    }
-
-    if (this.flagMesh && this.scene)
+      cloth,
+      columns,
+      rows,
+      firstVertex,
+      position
+    } = flag;
+    const stride = flag.fine ? 2 : 1;
+    const origin = [position.x, position.y, position.z];
+    const start = firstVertex * 3;
+    for (let i = 0; i < cloth.columns; i++)
     {
-      this.scene.remove(this.flagMesh);
-      this.flagMesh.geometry.dispose();
-      this.flagMesh.material.map?.dispose();
-      this.flagMesh.material.dispose();
-      this.flagMesh = null;
+      for (let j = 0; j < cloth.rows; j++)
+      {
+        const from = (i * cloth.rows + j) * 3,
+          to = start + (i * stride * rows + j * stride) * 3;
+        for (let k = 0; k < 3; k++)
+          positions[to + k] = origin[k] + cloth.before[from + k] + (cloth.now[from + k] - cloth.before[from + k]) * between;
+      }
     }
-
-    this.flagData = [];
-    this.instancePositions = null;
-    this.instanceWindVectors = null;
-    this.instanceWavePhases = null;
-    this.scene = null;
-    this.config = null;
+    if (flag.fine)
+    {
+      // Points in between on a smooth curve: first across each column, then along each row
+      this.smooth(positions, start, columns, 2, rows, 3, rows * 3);
+      this.smooth(positions, start, rows, 1, columns, rows * 3, 3);
+    }
+    gridNormals(positions, normals, firstVertex, columns, rows, false);
   }
 
-  /**
-   * Get all flag data (for compatibility)
-   * @returns {Array}
-   */
+  /** Fill every other point of each line from the points around it */
+  static smooth(values, start, lines, lineStep, points, pointStride, lineStride)
+  {
+    const last = points - 1;
+    for (let line = 0; line < lines; line += lineStep)
+    {
+      const row = start + line * lineStride;
+      for (let i = 1; i < last; i += 2)
+      {
+        const a = row + Math.max(i - 3, 0) * pointStride,
+          b = row + (i - 1) * pointStride,
+          c = row + (i + 1) * pointStride,
+          d = row + Math.min(i + 3, last) * pointStride,
+          to = row + i * pointStride;
+        for (let k = 0; k < 3; k++) values[to + k] = halfway(values[a + k], values[b + k], values[c + k], values[d + k]);
+      }
+    }
+  }
+
+  /** Let bullets hit the poles */
+  static registerWithImpactDetector(impactDetector)
+  {
+    if (!impactDetector || !this.poleMesh) return;
+    registerPoles(impactDetector, this.poleMesh, this.flags.map(flag => flag.base), this.config.poleHeight, this.config.poleThickness, 'FlagPole');
+  }
+
+  /** Where each flag is, for things that walk around them */
   static getAll()
   {
-    return this.flagData.map(d => (
+    return this.flags.map(flag => (
     {
-      position: d.position
+      position: flag.position
     }));
   }
 
-  /**
-   * Create flags along a range (legacy method)
-   * @param {THREE.Scene} scene - Three.js scene
-   * @param {Landscape} landscape - Landscape instance for height queries
-   * @param {Object} options - Optional configuration
-   */
-  static createFlags(scene, landscape, options = {})
+  static deleteAll()
   {
-    const
-    {
-      maxRange = Config.LANDSCAPE_CONFIG.groundLength,
-        interval = Config.WIND_FLAG_CONFIG.interval,
-        sideOffset = Config.LANDSCAPE_CONFIG.groundWidth / 2,
-        config = {}
-    } = options;
-
-    const positions = [];
-    for (let distance = interval; distance <= maxRange; distance += interval)
-    {
-      const z = -distance;
-      positions.push(
-      {
-        x: -sideOffset,
-        y: landscape.getHeightAt(-sideOffset, z) || 0,
-        z
-      });
-      positions.push(
-      {
-        x: sideOffset,
-        y: landscape.getHeightAt(sideOffset, z) || 0,
-        z
-      });
-    }
-
-    this.createFlagsAtPositions(scene, positions, config);
-  }
-
-  /**
-   * Register all pole cylinders with the impact detector
-   * @param {ImpactDetector} impactDetector - The impact detector to register with
-   */
-  static registerWithImpactDetector(impactDetector)
-  {
-    if (!impactDetector || !this.config) return;
-
-    if (!this.poleMesh)
-    {
-      console.warn('[WindFlagFactory] poleMesh not available for impact registration');
-    }
-
-    const poleRadius = this.config.poleThickness / 2;
-    const poleHeight = this.config.poleHeight;
-
-    // Create pole geometry for collision
-    const poleGeometry = new THREE.CylinderGeometry(poleRadius, poleRadius, poleHeight, 16);
-
-    for (let i = 0; i < this.flagData.length; i++)
-    {
-      const data = this.flagData[i];
-
-      // Clone and position the geometry
-      const geometry = poleGeometry.clone();
-      const matrix = new THREE.Matrix4().makeTranslation(
-        data.polePosition.x,
-        data.polePosition.y,
-        data.polePosition.z
-      );
-      geometry.applyMatrix4(matrix);
-
-      impactDetector.addMeshFromGeometry(geometry,
-      {
-        name: `FlagPole_${i}`,
-        soundName: 'ricochet',
-        mesh: this.poleMesh, // Pass the instanced mesh for impact marks
-        onImpact: (impactPosition, normal, velocity, scene, windGenerator, targetMesh) =>
-        {
-          const pos = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
-
-          DustCloudFactory.create(
-          {
-            position: pos,
-            color: Config.METAL_FRAME_DUST_CONFIG.color,
-            initialRadius: Config.METAL_FRAME_DUST_CONFIG.initialRadius,
-            growthRate: Config.METAL_FRAME_DUST_CONFIG.growthRate,
-            particleDiameter: Config.METAL_FRAME_DUST_CONFIG.particleDiameter
-          });
-
-          // Note: DecalGeometry doesn't work with InstancedMesh, and
-          // impact marks on thin poles wouldn't be visible anyway.
-          // Dust cloud provides sufficient visual feedback.
-        }
-      });
-    }
-
-    poleGeometry.dispose();
-  }
-
-  /**
-   * Legacy create method - not supported with instancing
-   */
-  static create(options)
-  {
-    console.warn('WindFlagFactory.create() is deprecated. Use createFlagsAtPositions() instead.');
-    return null;
+    removeMesh(this.poleMesh);
+    removeMesh(this.flagMesh);
+    this.poleMesh = null;
+    this.flagMesh = null;
+    this.flags = [];
   }
 }

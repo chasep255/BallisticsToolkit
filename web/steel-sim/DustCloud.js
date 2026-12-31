@@ -1,464 +1,270 @@
+/**
+ * DustCloud - puffs, clods and lead splash.
+ *
+ * Every puff is a soft sprite that starts with the energy of the impact and is then
+ * handed over to the wind, so dust drifting off a miss shows the wind at the target.
+ */
+
 import * as THREE from 'three';
-
-/**
- * DustCloud - GPU-accelerated dust cloud using shaders
- * Relative positions stored as instance attributes, world positions calculated on GPU
- * This avoids JavaScript loops - all position calculations happen in parallel on the GPU
- */
-
-const ALPHA_THRESHOLD = 0.01; // Threshold for cloud visibility
-const POOL_SIZE = 16; // Number of dust clouds in the pool
-
-const DUST_VERTEX_SHADER = `
-attribute vec3 instanceRelativePosition;
-
-uniform vec3 centerPosition;
-uniform float initialRadius;
-uniform float radiusScale;
-uniform float particleScale;
-
-void main() {
-  // Calculate world position: center + scaled relative position
-  // Relative positions are normalized (radius=1.0), so scale by initialRadius * radiusScale = currentRadius
-  vec3 worldPos = centerPosition + instanceRelativePosition * initialRadius * radiusScale;
-  
-  // Transform sphere vertex position relative to world position
-  vec3 localPos = position * particleScale;
-  vec4 worldPosition = vec4(worldPos + localPos, 1.0);
-  
-  gl_Position = projectionMatrix * modelViewMatrix * worldPosition;
-}
-`;
-
-const DUST_FRAGMENT_SHADER = `
-uniform vec3 color;
-uniform float alpha;
-
-void main() {
-  gl_FragColor = vec4(color, alpha);
-}
-`;
-
-/**
- * Generate a Gaussian random number using Box-Muller transform
- * Resamples if outside 2 standard deviations
- * @private
- */
-function truncatedNormalRandom()
+import
 {
-  let value;
-  do {
-    let u = 0,
-      v = 0;
-    while (u === 0) u = Math.random(); // Converting [0,1) to (0,1)
-    while (v === 0) v = Math.random();
-    value = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+  LIGHT_GLSL,
+  HAZE_GLSL,
+  SUN_DIRECTION
+}
+from './Environment.js';
+
+const MAX_PUFFS = 320;
+
+const VERTEX = `
+  attribute vec4 aPlace; // x, y, z, size
+  attribute vec4 aColor; // color, alpha
+  attribute vec3 aLook; // seed, age 0..1, hardness
+  varying vec2 vUv;
+  varying vec4 vColor;
+  varying vec3 vLook;
+  varying float vDepth;
+  void main() {
+    vUv = position.xy;
+    vColor = aColor;
+    vLook = aLook;
+    vec4 v = viewMatrix * vec4(aPlace.xyz, 1.0);
+    v.xy += position.xy * aPlace.w;
+    vDepth = -v.z;
+    gl_Position = projectionMatrix * v;
   }
-  while (Math.abs(value) > 2.0); // Reject if outside 2 standard deviations
-  return value;
-}
+`;
 
-export class DustCloud
+const FRAGMENT = `
+  precision highp float;
+  uniform sampler2D uNoise;
+  varying vec2 vUv;
+  varying vec4 vColor;
+  varying vec3 vLook;
+  varying float vDepth;
+  ${LIGHT_GLSL}
+  ${HAZE_GLSL}
+  void main() {
+    float n = texture2D(uNoise, vUv * 0.22 + vLook.x * 7.0).r * 0.62 + texture2D(uNoise, vUv * 0.71 + vLook.x * 3.0).g * 0.38;
+    float a = smoothstep(1.0, mix(0.1, 0.7, vLook.z), length(vUv) + (n - 0.5) * 1.5 * (1.0 - vLook.z * 0.6));
+    a *= vColor.a * (1.0 - vLook.y) * (1.0 - vLook.y);
+    if (a < 0.004) discard;
+    // Lit from the sun side, like a small cloud
+    float lit = 0.55 + 0.45 * clamp(dot(normalize(vec3(vUv, 0.7)), normalize(vec3(SUN_DIR.x, SUN_DIR.y, SUN_DIR.z))) + (n - 0.5), 0.0, 1.0);
+    vec3 col = vColor.rgb * (SUN * lit * 0.8 + skyLight(0.6));
+    gl_FragColor = vec4(throughHaze(col, vDepth), a);
+  }
+`;
+
+const between = (lo, hi) => lo + (hi - lo) * Math.random();
+const bell = () => (Math.random() + Math.random() + Math.random()) * 2 - 3; // About normal, -3..3
+
+export class DustCloudFactory
 {
-  /**
-   * Create a new dust cloud (for object pool - geometry created once, reused)
-   * @param {Object} options - Configuration options
-   * @param {THREE.Vector3} options.position - Initial cloud center position in meters (required)
-   * @param {THREE.Scene} options.scene - Three.js scene to add mesh to (required)
-   * @param {number} options.numParticles - Number of particles (required)
-   * @param {Object} options.color - RGB color {r, g, b} 0-255 (required)
-   * @param {number} options.initialRadius - Initial cloud radius in meters (required)
-   * @param {number} options.growthRate - Cloud radius growth rate in m/s (required)
-   * @param {number} options.particleDiameter - Particle diameter in meters (required)
-   * @param {boolean} options.addToScene - Whether to add mesh to scene immediately (default: true)
-   */
-  constructor(options)
+  static puffs = [];
+  static mesh = null;
+  static scene = null;
+
+  static initialize(scene, uniforms)
   {
-    const
+    if (DustCloudFactory.mesh) return; // Already initialized
+    DustCloudFactory.scene = scene;
+    const geometry = new THREE.InstancedBufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+    geometry.setIndex([0, 1, 2, 0, 2, 3]);
+    for (const [name, size] of [['aPlace', 4], ['aColor', 4], ['aLook', 3]])
     {
-      position,
-      scene,
-      numParticles,
-      addToScene = true
-    } = options;
-
-    if (!scene) throw new Error('Scene is required');
-
-    this.scene = scene;
-    this.active = false; // Start inactive (will be activated by reset())
-
-    // Store numParticles for geometry generation
-    this.numParticles = numParticles || 200; // Default to 200 if not provided
-
-    // Generate relative positions using truncated normal distribution (reject outside 2 std dev)
-    // This geometry is created once and reused - same pattern every time
-    const relativePositions = new Float32Array(this.numParticles * 3);
-    for (let i = 0; i < this.numParticles; i++)
-    {
-      // Use a fixed initialRadius of 1.0 for geometry generation (will be scaled in shader)
-      // Truncated at 2 standard deviations (about 95% of particles within radius)
-      const relX = truncatedNormalRandom();
-      const relY = truncatedNormalRandom();
-      const relZ = truncatedNormalRandom();
-      relativePositions[i * 3 + 0] = relX;
-      relativePositions[i * 3 + 1] = relY;
-      relativePositions[i * 3 + 2] = relZ;
+      const attribute = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PUFFS * size), size);
+      attribute.setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute(name, attribute);
     }
-
-    // Create default color (will be updated in reset())
-    const defaultColor = new THREE.Color(0.5, 0.5, 0.5);
-
-    // Create shader material - GPU calculates positions, no JavaScript loop needed
-    this.material = new THREE.ShaderMaterial(
+    geometry.instanceCount = 0;
+    const material = new THREE.ShaderMaterial(
     {
-      vertexShader: DUST_VERTEX_SHADER,
-      fragmentShader: DUST_FRAGMENT_SHADER,
       uniforms:
       {
-        centerPosition:
-        {
-          value: new THREE.Vector3(0, 0, 0)
-        },
-        initialRadius:
-        {
-          value: 0.02
-        },
-        radiusScale:
-        {
-          value: 1.0
-        },
-        particleScale:
-        {
-          value: 0.01
-        },
-        color:
-        {
-          value: defaultColor
-        },
-        alpha:
-        {
-          value: 0.0
-        }
+        uNoise: uniforms.uNoise
       },
+      vertexShader: VERTEX,
+      fragmentShader: FRAGMENT,
       transparent: true,
-      depthWrite: false, // Don't write depth - allows proper alpha blending between overlapping dust clouds
-      depthTest: true // Still test depth to occlude opaque objects
+      depthWrite: false
     });
-
-    // Create sphere geometry (unit radius, scaled by shader)
-    const sphereGeometry = new THREE.IcosahedronGeometry(0.5, 1);
-
-    // Add relative positions as instance attribute (GPU reads this directly)
-    const relativePositionAttribute = new THREE.InstancedBufferAttribute(relativePositions, 3);
-    sphereGeometry.setAttribute('instanceRelativePosition', relativePositionAttribute);
-
-    // Create instanced mesh (geometry kept permanently, never disposed)
-    this.mesh = new THREE.InstancedMesh(sphereGeometry, this.material, this.numParticles);
-    this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 2; // Render after decals (renderOrder 1) so dust appears on top
-    this.mesh.visible = false; // Start hidden
-
-    // Only add to scene if requested (for pool initialization, we'll add later)
-    if (addToScene && position)
-    {
-      this.scene.add(this.mesh);
-    }
-
-    // Initialize state if position provided (for backward compatibility)
-    if (position)
-    {
-      this.reset(options);
-    }
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 2; // After decals
+    mesh.raycast = () =>
+    {};
+    mesh.name = 'Dust';
+    scene.add(mesh);
+    DustCloudFactory.mesh = mesh;
   }
 
   /**
-   * Reset cloud state for reuse (doesn't recreate geometry)
-   * @param {Object} options - Configuration options
-   * @param {THREE.Vector3} options.position - Initial cloud center position in meters (required)
-   * @param {Object} options.color - RGB color {r, g, b} 0-255 (required)
-   * @param {number} options.initialRadius - Initial cloud radius in meters (required)
-   * @param {number} options.growthRate - Cloud radius growth rate in m/s (required)
-   * @param {number} options.particleDiameter - Particle diameter in meters (required)
+   * Throw up an impact
+   * @param {Object} options
+   * @param {THREE.Vector3} options.position - World position in meters
+   * @param {Object} options.color - {r, g, b} 0-255
+   * @param {string} options.kind - 'dirt', 'splash' (lead on steel), 'chips' or 'mist'
+   * @param {number} options.size - Scale, 1 = a rifle bullet into dry ground
+   * @param {THREE.Vector3} [options.normal] - Surface normal, up by default
    */
-  reset(options)
+  static create(options)
   {
     const
     {
       position,
       color,
-      initialRadius,
-      growthRate,
-      particleDiameter
+      kind = 'dirt',
+      size = 1,
+      normal = null
     } = options;
-
-    if (!position) throw new Error('Position is required');
-
-    // Reset state
-    this.centerPosition = position.clone();
-    this.initialRadius = initialRadius;
-    this.growthRate = growthRate;
-    this.radius = initialRadius;
-    this.alpha = 1.0;
-    this.particleDiameter = particleDiameter;
-    this.particleScale = Math.max(particleDiameter / 2, 0.01);
-
-    // Convert color to normalized RGB
-    const baseR = color.r / 255.0;
-    const baseG = color.g / 255.0;
-    const baseB = color.b / 255.0;
-    const avgColor = new THREE.Color(baseR, baseG, baseB);
-
-    // Update uniforms
-    const uniforms = this.material.uniforms;
-    uniforms.centerPosition.value.copy(this.centerPosition);
-    uniforms.initialRadius.value = this.initialRadius;
-    uniforms.radiusScale.value = 1.0; // Start at initial radius
-    uniforms.particleScale.value = this.particleScale;
-    uniforms.color.value.copy(avgColor);
-    uniforms.alpha.value = this.alpha;
-
-    // Ensure mesh is in scene and visible
-    if (!this.mesh.parent)
+    if (!DustCloudFactory.mesh) throw new Error('DustCloudFactory.initialize() must be called before creating clouds');
+    const rgb = new THREE.Color().setRGB(color.r / 255, color.g / 255, color.b / 255, THREE.SRGBColorSpace);
+    const n = normal ? normal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+    const emit = DustCloudFactory.emit;
+    if (kind === 'dirt')
     {
-      this.scene.add(this.mesh);
-    }
-    this.mesh.visible = true;
-    this.active = true;
-  }
-
-  /**
-   * Update physics and rendering
-   * @param {number} dt - Time step in seconds
-   */
-  update(dt)
-  {
-    if (!this.active || !this.mesh)
-    {
-      return;
-    }
-
-    // 1. Grow cloud radius linearly over time
-    this.radius += this.growthRate * dt;
-
-    // 2. Fade alpha by 1/growth^2 (as cloud expands, color density decreases)
-    // As radius grows, area grows as radius^2, so alpha should be 1/(radius/initialRadius)^2
-    const growthRatio = this.radius / this.initialRadius;
-    // Clamp growthRatio to prevent division issues and ensure alpha stays valid
-    this.alpha = 1.0 / Math.max(growthRatio * growthRatio, 1.0);
-
-    // 3. Update uniforms - GPU does all the position calculations in parallel
-    const uniforms = this.material.uniforms;
-    uniforms.centerPosition.value.copy(this.centerPosition);
-    uniforms.radiusScale.value = this.radius / this.initialRadius; // Current radius / initial radius
-    uniforms.particleScale.value = this.particleScale;
-    uniforms.alpha.value = this.alpha;
-  }
-
-  /**
-   * Check if dust cloud animation is complete
-   * @returns {boolean} True if all particles have faded out
-   */
-  isDone()
-  {
-    // Check scaled alpha (what's actually rendered), not raw alpha
-    return this.alpha < ALPHA_THRESHOLD;
-  }
-
-  /**
-   * Mark cloud as inactive (for object pool reuse)
-   * Does not dispose geometry/mesh - they are kept for reuse
-   */
-  deactivate()
-  {
-    this.active = false;
-    if (this.mesh)
-    {
-      this.mesh.visible = false;
-      // Update alpha to 0 to ensure it doesn't render
-      this.material.uniforms.alpha.value = 0.0;
-    }
-  }
-}
-
-/**
- * Factory class for managing a pool of dust clouds
- */
-export class DustCloudFactory
-{
-  /**
-   * Static pool of pre-allocated dust clouds
-   * @type {DustCloud[]}
-   */
-  static pool = [];
-  static scene = null;
-
-  /**
-   * Initialize the factory with a pool of clouds
-   * Must be called before creating clouds
-   * @param {THREE.Scene} scene - Three.js scene
-   */
-  static initialize(scene)
-  {
-    if (DustCloudFactory.pool.length > 0)
-    {
-      return; // Already initialized
-    }
-
-    DustCloudFactory.scene = scene;
-
-    // Create pool of clouds with default geometry (will be reset when used)
-    for (let i = 0; i < POOL_SIZE; i++)
-    {
-      const cloud = new DustCloud(
+      // A tall jet along the surface normal, a low skirt round it, and clods that fall back
+      for (let i = 0; i < 11; i++)
       {
-        scene: scene,
-        numParticles: 200, // Default particle count
-        addToScene: false // Don't add to scene yet
-      });
-      cloud.active = false;
-      DustCloudFactory.pool.push(cloud);
-    }
-  }
-
-  /**
-   * Create a new dust cloud by reusing a pool cloud
-   * @param {Object} options - Configuration options for DustCloud
-   * @returns {DustCloud|null} The activated dust cloud instance, or null if pool is exhausted
-   */
-  static create(options)
-  {
-    if (DustCloudFactory.pool.length === 0)
-    {
-      throw new Error('DustCloudFactory.initialize() must be called before creating clouds');
-    }
-
-    // Find first available cloud in pool
-    let cloud = null;
-    for (let i = 0; i < DustCloudFactory.pool.length; i++)
-    {
-      if (!DustCloudFactory.pool[i].active)
+        const k = i / 10;
+        const v = new THREE.Vector3(bell() * 0.35, 0.8 + 3.0 * k, bell() * 0.35 + 0.35).addScaledVector(n, 1.2 * (1 - k)).multiplyScalar(size);
+        emit(position, v, between(0.07, 0.15) * size, between(0.30, 0.62) * size, between(1.3, 3.2), rgb, between(0.45, 0.72), 0, 0);
+      }
+      for (let i = 0; i < 5; i++)
       {
-        cloud = DustCloudFactory.pool[i];
-        break;
+        const a = Math.random() * 6.283;
+        emit(position, new THREE.Vector3(Math.cos(a) * 1.8, 0.5, Math.sin(a) * 1.8).multiplyScalar(size), 0.10 * size, 0.55 * size, between(0.9, 2.0), rgb, 0.42, 0, 0);
+      }
+      const dark = rgb.clone().multiplyScalar(0.45);
+      for (let i = 0; i < 12; i++)
+      {
+        const v = new THREE.Vector3(bell() * 0.8, between(1.8, 6.0), bell() * 0.8 + 0.5).multiplyScalar(size);
+        emit(position, v, between(0.010, 0.026) * size, 0, between(0.5, 1.1), dark, 1, 1, 1);
       }
     }
-
-    // If all clouds are active, reuse the oldest one (first in pool)
-    if (!cloud)
+    else if (kind === 'splash')
     {
-      cloud = DustCloudFactory.pool[0];
+      // Lead sprays out flat along the plate, then a grey wisp hangs in the wind
+      const u = new THREE.Vector3(0, 1, 0).cross(n).normalize();
+      const w = new THREE.Vector3().crossVectors(n, u);
+      for (let i = 0; i < 14; i++)
+      {
+        const a = Math.random() * 6.283;
+        const v = u.clone().multiplyScalar(Math.cos(a)).addScaledVector(w, Math.sin(a)).multiplyScalar(between(3, 11)).addScaledVector(n, between(0.2, 1.8));
+        emit(position, v, between(0.018, 0.04) * size, 0.42 * size, between(0.14, 0.42), rgb, 0.85, 0, 0.25);
+      }
+      for (let i = 0; i < 4; i++) emit(position, n.clone().multiplyScalar(between(0.4, 1.3)), 0.05 * size, between(0.16, 0.34) * size, between(0.7, 1.5), rgb, 0.42, 0, 0);
     }
-
-    // Reset cloud with new options
-    cloud.reset(options);
-    return cloud;
+    else if (kind === 'chips')
+    {
+      for (let i = 0; i < 9; i++)
+      {
+        const v = new THREE.Vector3(bell(), bell() + 1.2, bell()).multiplyScalar(0.8).addScaledVector(n, between(0.6, 2.4));
+        emit(position, v, between(0.006, 0.018) * size, 0, between(0.3, 0.8), rgb, 1, 1, 1);
+      }
+      for (let i = 0; i < 4; i++) emit(position, n.clone().multiplyScalar(between(0.4, 1.4)), 0.035 * size, 0.26 * size, between(0.4, 1.0), rgb, 0.4, 0, 0);
+    }
+    else
+    {
+      for (let i = 0; i < 10; i++)
+      {
+        const v = new THREE.Vector3(bell() * 0.5, bell() * 0.4 + 0.5, bell() * 0.5);
+        emit(position, v, between(0.04, 0.09) * size, between(0.2, 0.45) * size, between(0.3, 0.9), rgb, 0.7, 0, 0);
+      }
+    }
   }
 
-  /**
-   * Deactivate a specific cloud (returns it to pool)
-   * @param {DustCloud} cloud - The cloud instance to deactivate
-   * @returns {boolean} True if cloud was found and deactivated, false otherwise
-   */
-  static delete(cloud)
+  /** Add one puff. Fall is the share of gravity it feels; the wind takes the rest. */
+  static emit(position, velocity, size, growth, life, color, alpha, fall, hardness)
   {
-    if (!cloud || !DustCloudFactory.pool.includes(cloud))
+    if (DustCloudFactory.puffs.length >= MAX_PUFFS) DustCloudFactory.puffs.shift();
+    DustCloudFactory.puffs.push(
     {
-      return false;
-    }
-
-    cloud.deactivate();
-    return true;
+      p: position.clone(),
+      v: velocity.clone ? velocity.clone() : velocity,
+      size,
+      growth,
+      life,
+      color,
+      alpha,
+      fall,
+      hardness,
+      seed: Math.random(),
+      age: 0
+    });
   }
 
-  /**
-   * Deactivate all dust clouds (return all to pool)
-   */
+  static updateAll(dt, windGenerator)
+  {
+    const mesh = DustCloudFactory.mesh;
+    if (!mesh) return;
+    DustCloudFactory.puffs = DustCloudFactory.puffs.filter(q => (q.age += dt) < q.life);
+    const place = mesh.geometry.attributes.aPlace,
+      color = mesh.geometry.attributes.aColor,
+      look = mesh.geometry.attributes.aLook;
+    // Puffs from one impact share the wind where it happened closely enough to sample a few
+    let wx = 0,
+      wy = 0,
+      wz = 0,
+      near = null;
+    DustCloudFactory.puffs.forEach((q, i) =>
+    {
+      if (!near || near.distanceToSquared(q.p) > 1)
+      {
+        const w = windGenerator.sample(q.p.x, q.p.y, q.p.z);
+        wx = w.x;
+        wy = w.y;
+        wz = w.z;
+        w.delete();
+        near = q.p.clone();
+      }
+      if (q.fall > 0)
+      {
+        q.v.y -= 9.8 * q.fall * dt;
+      }
+      else
+      {
+        // Drag hands the dust over to the wind
+        const k = 1 - Math.exp(-dt * 4.5);
+        q.v.x += (wx - q.v.x) * k;
+        q.v.y += (wy + 0.12 - q.v.y) * k;
+        q.v.z += (wz - q.v.z) * k;
+      }
+      q.p.addScaledVector(q.v, dt);
+      q.size += q.growth * dt;
+      place.setXYZW(i, q.p.x, q.p.y, q.p.z, q.size);
+      color.setXYZW(i, q.color.r, q.color.g, q.color.b, q.alpha);
+      look.setXYZ(i, q.seed, q.age / q.life, q.hardness);
+    });
+    mesh.geometry.instanceCount = DustCloudFactory.puffs.length;
+    mesh.visible = DustCloudFactory.puffs.length > 0;
+    if (mesh.visible) place.needsUpdate = color.needsUpdate = look.needsUpdate = true;
+  }
+
+  /** Remove every puff */
   static deleteAll()
   {
-    for (const cloud of DustCloudFactory.pool)
-    {
-      cloud.deactivate();
-    }
+    DustCloudFactory.puffs = [];
   }
 
-  /**
-   * Fully dispose of all clouds and clear the pool
-   * Must be called on scene destruction to allow re-initialization
-   */
+  /** Dispose GPU resources so the factory can be initialized again */
   static dispose()
   {
-    for (const cloud of DustCloudFactory.pool)
+    DustCloudFactory.deleteAll();
+    if (DustCloudFactory.mesh)
     {
-      // Remove mesh from scene
-      if (cloud.mesh && DustCloudFactory.scene)
-      {
-        DustCloudFactory.scene.remove(cloud.mesh);
-      }
-      // Dispose geometry and material
-      if (cloud.mesh)
-      {
-        cloud.mesh.geometry?.dispose();
-        cloud.material?.dispose();
-      }
+      DustCloudFactory.scene.remove(DustCloudFactory.mesh);
+      DustCloudFactory.mesh.geometry.dispose();
+      DustCloudFactory.mesh.material.dispose();
+      DustCloudFactory.mesh = null;
     }
-    DustCloudFactory.pool = [];
     DustCloudFactory.scene = null;
   }
 
-  /**
-   * Update all active dust clouds (physics and rendering)
-   * Automatically deactivates clouds when animation is complete
-   * @param {number} dt - Time step in seconds
-   */
-  static updateAll(dt)
-  {
-    for (const cloud of DustCloudFactory.pool)
-    {
-      if (!cloud.active)
-      {
-        continue;
-      }
-
-      // Update physics and rendering
-      cloud.update(dt);
-
-      // Check if animation is complete and deactivate
-      if (cloud.isDone())
-      {
-        cloud.deactivate();
-      }
-    }
-  }
-
-  /**
-   * Get all active dust clouds
-   * @returns {DustCloud[]} Array of all active dust clouds
-   */
-  static getAll()
-  {
-    return DustCloudFactory.pool.filter(cloud => cloud.active);
-  }
-
-  /**
-   * Get dust cloud count
-   * @returns {number} Number of active dust clouds
-   */
   static getCount()
   {
-    return DustCloudFactory.pool.filter(cloud => cloud.active).length;
-  }
-
-  /**
-   * Get a dust cloud by index in pool
-   * @param {number} index - Index of cloud in pool (0-15)
-   * @returns {DustCloud|null} Cloud instance or null if index is invalid
-   */
-  static getAt(index)
-  {
-    if (index < 0 || index >= DustCloudFactory.pool.length)
-    {
-      return null;
-    }
-    return DustCloudFactory.pool[index];
+    return DustCloudFactory.puffs.length;
   }
 }

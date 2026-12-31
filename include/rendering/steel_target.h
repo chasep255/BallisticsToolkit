@@ -148,6 +148,19 @@ namespace btk::rendering
     std::optional<btk::ballistics::TrajectoryPoint> intersectTrajectory(const btk::ballistics::Trajectory& trajectory) const;
 
     /**
+     * @brief Place the plate and set how it is moving
+     *
+     * For plates carried by something other than chains (a wheel, a hinge), where the
+     * caller does the mechanics. A following hit() then changes these velocities.
+     *
+     * @param position Center of mass in meters
+     * @param orientation Rotation from the local frame to world
+     * @param velocity Linear velocity in m/s
+     * @param angular_velocity Angular velocity in rad/s
+     */
+    void setMotion(const btk::math::Vector3D& position, const btk::math::Quaternion& orientation, const btk::math::Vector3D& velocity, const btk::math::Vector3D& angular_velocity);
+
+    /**
      * @brief Advance physics simulation
      *
      * @param dt Time step in seconds
@@ -190,6 +203,11 @@ namespace btk::rendering
     const btk::math::Vector3D& getAngularVelocity() const { return angular_velocity_; }
 
     /**
+     * @brief How far a plate on two chains has turned about the vertical, counting whole turns (rad)
+     */
+    float getTwist() const { return twist_; }
+
+    /**
      * @brief Get current orientation
      */
     const btk::math::Quaternion& getOrientation() const { return orientation_; }
@@ -222,7 +240,8 @@ namespace btk::rendering
      * @brief Get texture buffer as memory view for zero-copy access
      *
      * Returns RGBA texture data as [r,g,b,a, r,g,b,a, ...] ready for WebGL texture.
-     * Texture shows paint color with bullet impacts revealing metal underneath.
+     * RGB shows paint color with bullet impacts revealing metal underneath.
+     * Alpha is the height of the surface: 255 is fresh paint, lower is bare steel and bullet dishes.
      * Buffer is updated by calling updateTexture().
      *
      * @return Memory view of texture buffer (RGBA bytes)
@@ -301,6 +320,11 @@ namespace btk::rendering
     static constexpr float LINEAR_DAMPING = 0.5f;  // 50% velocity remains after 1 second
     static constexpr float ANGULAR_DAMPING = 0.5f; // 50% angular velocity remains after 1 second
 
+    // Two chains cannot pass through each other: they touch and wrap at this distance from
+    // the axis between them (half a link's width)
+    static constexpr float CHAIN_TOUCH_RADIUS = 0.015f;
+    static constexpr float CHAIN_FRICTION = 0.45f;
+
     // Velocity thresholds for "done moving" detection
     static constexpr float VELOCITY_THRESHOLD = 0.2f;         // m/s
     static constexpr float ANGULAR_VELOCITY_THRESHOLD = 0.2f; // rad/s
@@ -321,6 +345,7 @@ namespace btk::rendering
     btk::math::Vector3D velocity_ms_;      // Linear velocity
     btk::math::Vector3D angular_velocity_; // Angular velocity (rad/s)
     bool is_moving_;                       // True if target is moving (updated during timeStep)
+    float twist_ = 0.0f;                   // Accumulated turn about the vertical, two chains only (rad)
     float time_below_threshold_s_ = 0.0f;  // Time spent below velocity thresholds
     bool debug_ = false;                   // Verbose debug logging flag
 
@@ -352,6 +377,12 @@ namespace btk::rendering
     void applyChainForces(float dt);
 
     /**
+     * @brief Forces from two chains wound round each other
+     * @return false when they are clear of each other and pull in straight lines
+     */
+    bool applyWrappedChains(float dt);
+
+    /**
      * @brief Apply instantaneous impulse at a world-space point
      */
     void applyImpulse(const btk::math::Vector3D& impulse, const btk::math::Vector3D& world_position);
@@ -370,15 +401,17 @@ namespace btk::rendering
     void recordImpact(const btk::ballistics::Bullet& bullet);
 
     /**
-     * @brief Draw a single impact splatter on the texture
+     * @brief Draw a single impact on the texture
      *
-     * Draws the splatter mark for one impact with random spikes radiating outward.
+     * Chips the paint off in a ragged patch, leaves a lead smudge in its middle and
+     * scratches the paint around it with bullet fragments.
      *
      * @param local_position Impact position in local coordinates
      * @param bullet_diameter Bullet diameter in meters
+     * @param speed Bullet speed in m/s, faster bullets clear a wider patch
      * @param is_front_face True to draw on front texture, false for back texture
      */
-    void drawImpactOnTexture(const btk::math::Vector3D& local_position, float bullet_diameter, bool is_front_face);
+    void drawImpactOnTexture(const btk::math::Vector3D& local_position, float bullet_diameter, float speed, bool is_front_face);
 
     /**
      * @brief Calculate transfer ratio based on impact angle

@@ -218,33 +218,27 @@ export class RangeSign
             {
               position: pos,
               color: dustConfig.color,
-              initialRadius: dustConfig.initialRadius,
-              growthRate: dustConfig.growthRate,
-              particleDiameter: dustConfig.particleDiameter
+              kind: dustConfig.kind,
+              size: dustConfig.size,
+              normal
             });
 
             if (isPost)
             {
-              // Light tan patch for wood post
               ImpactMarkFactory.create(
               {
+                kind: 'wood',
                 position: pos,
-                normal: normal,
-                mesh: targetMesh,
-                color: 0xd4c4a8, // Light tan
-                size: 0.2 // 2.5cm patch
+                normal: normal
               });
             }
             else
             {
-              // Small dark impact mark for sign board
               ImpactMarkFactory.create(
               {
+                kind: 'board',
                 position: pos,
-                normal: normal,
-                mesh: targetMesh,
-                color: 0x404040, // Dark grey for sign
-                size: 0.2 // 1cm
+                normal: normal
               });
             }
           }
@@ -378,17 +372,15 @@ export class RangeSignFactory
                 {
                   position: pos,
                   color: Config.WOOD_DUST_CONFIG.color,
-                  initialRadius: Config.WOOD_DUST_CONFIG.initialRadius,
-                  growthRate: Config.WOOD_DUST_CONFIG.growthRate,
-                  particleDiameter: Config.WOOD_DUST_CONFIG.particleDiameter
+                  kind: Config.WOOD_DUST_CONFIG.kind,
+                  size: Config.WOOD_DUST_CONFIG.size,
+                  normal
                 });
                 ImpactMarkFactory.create(
                 {
+                  kind: 'wood',
                   position: pos,
-                  normal: normal,
-                  mesh: this.mergedPostMesh,
-                  color: 0xd4c4a8,
-                  size: 0.2
+                  normal: normal
                 });
               }
             }
@@ -463,17 +455,15 @@ export class RangeSignFactory
                 {
                   position: pos,
                   color: Config.SIGN_BOARD_DUST_CONFIG.color,
-                  initialRadius: Config.SIGN_BOARD_DUST_CONFIG.initialRadius,
-                  growthRate: Config.SIGN_BOARD_DUST_CONFIG.growthRate,
-                  particleDiameter: Config.SIGN_BOARD_DUST_CONFIG.particleDiameter
+                  kind: Config.SIGN_BOARD_DUST_CONFIG.kind,
+                  size: Config.SIGN_BOARD_DUST_CONFIG.size,
+                  normal
                 });
                 ImpactMarkFactory.create(
                 {
+                  kind: 'board',
                   position: pos,
-                  normal: normal,
-                  mesh: this.mergedSignBoardMesh,
-                  color: 0x404040,
-                  size: 0.2
+                  normal: normal
                 });
               }
             }

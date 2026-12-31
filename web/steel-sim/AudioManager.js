@@ -23,9 +23,9 @@ const AUDIO_MANIFEST = {
   },
 
   // Target hit sounds
-  ping1:
+  steel_hits:
   {
-    path: '../audio/ping1.mp3',
+    path: '../audio/steel_hits.mp3',
     type: 'oneshot'
   },
 
@@ -43,6 +43,19 @@ const AUDIO_MANIFEST = {
   }
 };
 
+// Layout of steel_hits.mp3, made by tools/make_steel_sounds.py: a few takes for each plate
+// size, then a few of dirt, each in a slot of its own
+const HIT_SIZES = [2, 3, 4, 6, 8, 12, 16, 24, 40]; // inches
+const HIT_TAKES = 3;
+const HIT_SLOT = 1.25; // s
+const HIT_LEAD = 0.05; // s of silence before each hit
+const HIT_LENGTH = 1.1; // s
+const HIT_FULL = 91.44; // m, at full volume this close and nearer
+
+const CRACK_RATE = 22050; // Hz
+const CRACK_TAKES = 3;
+const ECHO_FADE = 1.1; // s for the echoes to fall to about a third
+
 export class AudioManager
 {
   constructor()
@@ -53,6 +66,11 @@ export class AudioManager
     this.scheduledSources = new Set(); // Track scheduled sources for cleanup
     this.loopingSources = new Map(); // Map<soundId, {source, gainNode}>
     this.loadingProgress = 0;
+
+    this.output = null; // Everything goes through one limiter
+    this.crackWorker = null;
+    this.crackTakes = []; // Sonic cracks ready to play
+    this.cracks = new Set(); // Sonic cracks playing now
 
     // Pre-created gain nodes for instant playback (node pooling)
     this.gainNodePool = [];
@@ -69,6 +87,14 @@ export class AudioManager
     if (!this.audioContext)
     {
       this.audioContext = new(window.AudioContext || window.webkitAudioContext)();
+      // Shot, crack and steel can all land together
+      this.output = this.audioContext.createDynamicsCompressor();
+      this.output.threshold.value = -4;
+      this.output.knee.value = 4;
+      this.output.ratio.value = 12;
+      this.output.attack.value = 0.002;
+      this.output.release.value = 0.12;
+      this.output.connect(this.audioContext.destination);
       console.log(`${LOG_PREFIX} Audio context created (sample rate: ${this.audioContext.sampleRate}Hz)`);
 
       // Initialize gain node pool for low-latency playback
@@ -101,7 +127,7 @@ export class AudioManager
     for (let i = 0; i < this.poolSize; i++)
     {
       const gainNode = this.audioContext.createGain();
-      gainNode.connect(this.audioContext.destination);
+      gainNode.connect(this.output);
       this.gainNodePool.push(gainNode);
     }
 
@@ -120,7 +146,7 @@ export class AudioManager
 
     // Pool exhausted, create a new one
     const gainNode = this.audioContext.createGain();
-    gainNode.connect(this.audioContext.destination);
+    gainNode.connect(this.output);
     return gainNode;
   }
 
@@ -147,6 +173,138 @@ export class AudioManager
         // Already disconnected
       }
     }
+  }
+
+  /**
+   * Play a bullet striking a steel plate or dirt
+   * @param {Object} hit
+   * @param {number} [hit.size] - Plate width in meters. Leave out for dirt
+   * @param {number} hit.distance - Meters to the listener
+   * @param {number} hit.speed - Bullet speed at impact, m/s
+   * @param {number} hit.delay - Seconds until the sound arrives
+   */
+  playHit({ size, distance, speed, delay })
+  {
+    const buffer = this.audioBuffers.get('steel_hits');
+    if (!buffer) return;
+    const context = this.initializeContext();
+    let row = HIT_SIZES.length,
+      loud = 0.1,
+      fade = 1.4; // Dirt is soft: hardly there past a few hundred meters
+    if (size !== undefined)
+    {
+      const inches = size / 0.0254;
+      const off = (s) => Math.abs(Math.log(inches / s));
+      row = HIT_SIZES.reduce((best, s, i) => off(s) < off(HIT_SIZES[best]) ? i : best, 0);
+      fade = 0.5; // Real sound drops faster than this, but distant steel has to be heard over the wind
+      loud = 0.42 * Math.min(Math.max((inches / 12) ** 0.25, 0.7), 1.2);
+    }
+    loud *= Math.min(Math.max(speed / 600, 0.4), 1.2) * (HIT_FULL / Math.max(distance, HIT_FULL)) ** fade;
+
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = 0.975 + Math.random() * 0.05;
+    // Air takes the top off a sound: about 4 kHz left at 100 m, 1.4 kHz at 1000 m
+    const air = context.createBiquadFilter();
+    air.type = 'lowpass';
+    air.frequency.value = Math.min(Math.max(24700 / (distance + 10) ** 0.37 - 500, 1200), 12000);
+    const gain = context.createGain();
+    gain.gain.value = loud;
+    source.connect(air).connect(gain).connect(this.output);
+    this.activeSources.add(source);
+    source.onended = () =>
+    {
+      this.activeSources.delete(source);
+      gain.disconnect();
+    };
+    const slot = row * HIT_TAKES + Math.floor(Math.random() * HIT_TAKES);
+    source.start(context.currentTime + delay, slot * HIT_SLOT + HIT_LEAD, HIT_LENGTH);
+  }
+
+  /**
+   * Work out how this rifle's sonic crack sounds on this range, in the background
+   * @param {Object} flight - path, land, ear and c as CrackWorker takes them
+   */
+  prepareCrack(flight)
+  {
+    this.stopCracks();
+    this.crackWorker = new Worker(new URL('./CrackWorker.js',
+      import.meta.url));
+    this.crackWorker.onmessage = ({ data }) =>
+    {
+      if (data.left.length > 0)
+      {
+        const buffer = this.initializeContext().createBuffer(2, data.left.length, CRACK_RATE);
+        buffer.copyToChannel(data.left, 0);
+        buffer.copyToChannel(data.right, 1);
+        this.crackTakes.push(buffer);
+      }
+      if (++done === CRACK_TAKES) this.crackWorker.terminate();
+    };
+    this.crackWorker.onerror = (error) => console.warn(`${LOG_PREFIX} No sonic crack:`, error.message);
+    let done = 0;
+    for (let i = 0; i < CRACK_TAKES; i++)
+    {
+      this.crackWorker.postMessage(
+      {
+        ...flight,
+        land: i === 0 ? flight.land : undefined,
+        rate: CRACK_RATE,
+        seed: Math.floor(Math.random() * 1e9)
+      });
+    }
+  }
+
+  /**
+   * The crack rolling away downrange, from the moment of the shot
+   * @returns {Object|null} Pass to endCrack when the bullet stops
+   */
+  playCrack()
+  {
+    if (this.crackTakes.length === 0) return null;
+    const context = this.initializeContext();
+    const source = context.createBufferSource();
+    source.buffer = this.crackTakes[Math.floor(Math.random() * this.crackTakes.length)];
+    source.playbackRate.value = 0.98 + Math.random() * 0.04;
+    const gain = context.createGain();
+    source.connect(gain).connect(this.output);
+    const crack = {
+      source,
+      gain,
+      start: context.currentTime
+    };
+    this.cracks.add(crack);
+    source.onended = () =>
+    {
+      this.cracks.delete(crack);
+      gain.disconnect();
+    };
+    source.start();
+    return crack;
+  }
+
+  /**
+   * The bullet stopped, so no crack was made beyond there. The echoes take a while to die away.
+   * @param {Object|null} crack - From playCrack
+   * @param {number} heard - Seconds after the shot when the last of it reaches the listener
+   */
+  endCrack(crack, heard)
+  {
+    if (!crack || !this.cracks.has(crack)) return;
+    const from = Math.max(crack.start + heard, this.audioContext.currentTime);
+    crack.gain.gain.setValueAtTime(1, from);
+    crack.gain.gain.setTargetAtTime(0, from, ECHO_FADE);
+    crack.source.stop(from + ECHO_FADE * 5);
+  }
+
+  /** Silence every crack and forget the takes, for a new range or rifle */
+  stopCracks()
+  {
+    this.crackWorker?.terminate();
+    this.crackWorker = null;
+    this.crackTakes = [];
+    for (const crack of this.cracks) crack.source.stop();
+    this.cracks.clear();
   }
 
   /**
@@ -371,7 +529,7 @@ export class AudioManager
       gainNode.gain.value = initialVolume;
 
       source.connect(gainNode);
-      gainNode.connect(context.destination);
+      gainNode.connect(this.output);
 
       // Start playback - context should be running after user interaction (Start button)
       // Resume if suspended (shouldn't happen, but handle gracefully)
@@ -438,6 +596,7 @@ export class AudioManager
    */
   dispose()
   {
+    this.stopCracks();
     console.log(`${LOG_PREFIX} Disposing (${this.activeSources.size} active, ${this.scheduledSources.size} scheduled, ${this.loopingSources.size} looping)`);
 
     // Stop all looping sources

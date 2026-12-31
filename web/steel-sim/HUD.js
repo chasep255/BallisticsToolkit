@@ -1,198 +1,331 @@
 /**
- * HUD.js - Heads-Up Display overlay for Steel Target Simulator
- * Displays shooting statistics and information using canvas textures
+ * HUD.js - the readout card and the turret dial beside the scope.
+ * Both are drawn on small canvases, only when something on them changes.
  */
 
 import * as THREE from 'three';
 import
 {
-  Config
+  CARD_SHAPE
 }
-from './config.js';
+from './Layout.js';
+
+const FONT = 'system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+const CARD_WIDTH = 220; // Drawing units
+const CARD_HEIGHT = Math.round(CARD_WIDTH * CARD_SHAPE);
+const FOOT = 34; // Height of the bottom line of the card
+const DIAL = 200; // Drawing units
+const RESET_RADIUS = 0.34; // Of the dial's radius
+const PRESS_MS = 130;
+
+// Button positions: angle of the middle of each, counterclockwise from the right
+const SIDES = [
+  {
+    action: 'dialRight',
+    label: 'R',
+    angle: 0
+  },
+  {
+    action: 'dialUp',
+    label: 'U',
+    angle: Math.PI / 2
+  },
+  {
+    action: 'dialLeft',
+    label: 'L',
+    angle: Math.PI
+  },
+  {
+    action: 'dialDown',
+    label: 'D',
+    angle: -Math.PI / 2
+  }
+];
 
 export class HUD
 {
   constructor(config)
   {
     this.compositionScene = config.compositionScene;
-    this.compositionCamera = config.compositionCamera;
+    this.fps = 0;
+    this.dial = {
+      elevation: '0.0 U',
+      windage: '0.0 R',
+      units: 'MRAD'
+    };
+    this.impact = null;
+    this.pressed = null;
+    this.pressTimer = null;
+    this.where = null;
 
-    // HUD state
-    this.visible = true;
-    this.hudMeshes = [];
-    this.hudTextures = [];
-    this.hudCanvases = [];
-
-    // Dial button state
-    this.dialButtons = []; // {mesh, action, offsetX, x, y, size}
-    this.dialButtonBaseX = 0.45; // Distance from left edge
-
-    // Create HUD elements
-    this.createHudElements();
-    this.createDialButtons();
-
-    // Initial position update
-    this.updatePositions();
+    this.card = this.createPanel(1000);
+    this.pad = this.createPanel(1001);
   }
 
-  createHudElements()
-  {
-    // Position HUD in top-left corner
-    // Composition scene uses orthographic camera: X in [-aspect, aspect], Y in [-1, 1]
-    // We don't know aspect here, but composition camera handles it automatically
-    const margin = 0.05; // Margin from edge
-    const lineHeight = 0.12; // Spacing between lines (boxes touching)
-
-    // Canvas texture dimensions (pixels - internal resolution)
-    const textureCanvasWidth = 256;
-    const textureCanvasHeight = 40;
-
-    // Display dimensions (virtual units - how big they appear on screen)
-    const displayWidth = 0.6;
-    const displayHeight = 0.12;
-
-    // Start from top-left (actual X position will be set per-element based on aspect)
-    let currentY = 1.0 - margin - displayHeight / 2;
-
-    // Frame Rate
-    this.frameRateCanvas = this.createHudCanvas(textureCanvasWidth, textureCanvasHeight);
-    this.frameRateMesh = this.createHudMesh(this.frameRateCanvas, displayWidth, displayHeight, margin, currentY);
-    this.updateFrameRate(0); // Initialize with 0
-    currentY -= lineHeight;
-
-    // Scope Dial - Elevation
-    this.elevationCanvas = this.createHudCanvas(textureCanvasWidth, textureCanvasHeight);
-    this.elevationMesh = this.createHudMesh(this.elevationCanvas, displayWidth, displayHeight, margin, currentY);
-    currentY -= lineHeight;
-
-    // Scope Dial - Windage
-    this.windageCanvas = this.createHudCanvas(textureCanvasWidth, textureCanvasHeight);
-    this.windageMesh = this.createHudMesh(this.windageCanvas, displayWidth, displayHeight, margin, currentY);
-    currentY -= lineHeight;
-
-    // Impact/Miss Status
-    this.impactCanvas = this.createHudCanvas(textureCanvasWidth, textureCanvasHeight);
-    this.impactMesh = this.createHudMesh(this.impactCanvas, displayWidth, displayHeight, margin, currentY);
-    currentY -= lineHeight;
-
-    // Initialize dial display
-    this.updateDial(0, 0);
-    this.updateImpactStatus(null); // No impact initially
-  }
-
-  createHudCanvas(width, height)
+  /** @private A flat canvas on the page */
+  createPanel(renderOrder)
   {
     const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    this.hudCanvases.push(canvas);
-    return canvas;
-  }
-
-  createHudMesh(canvas, displayWidth, displayHeight, marginFromLeft, y)
-  {
     const texture = new THREE.CanvasTexture(canvas);
-    texture.needsUpdate = true;
-    this.hudTextures.push(texture);
-
-    const material = new THREE.MeshBasicMaterial(
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.generateMipmaps = false;
+    texture.minFilter = THREE.LinearFilter;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial(
     {
       map: texture,
       transparent: true,
+      premultipliedAlpha: true,
       depthTest: false,
       depthWrite: false
-    });
-
-    const geometry = new THREE.PlaneGeometry(displayWidth, displayHeight);
-    const mesh = new THREE.Mesh(geometry, material);
-
-    // Position in composition space
-    // X will be dynamically calculated to be at left edge
-    // Store margin and width for dynamic positioning
-    mesh.userData.marginFromLeft = marginFromLeft;
-    mesh.userData.displayWidth = displayWidth;
-    mesh.renderOrder = 1000; // Render on top
-    mesh.frustumCulled = false; // Don't cull HUD elements
-
-    // Y position is fixed, X will be set by updatePositions
-    mesh.position.set(0, y, 5); // Z=5 to render on top
-
+    }));
+    texture.premultiplyAlpha = true;
+    mesh.renderOrder = renderOrder;
+    mesh.frustumCulled = false;
     this.compositionScene.add(mesh);
-    this.hudMeshes.push(mesh);
-
-    return mesh;
+    return {
+      canvas,
+      ctx: canvas.getContext('2d'),
+      texture,
+      mesh
+    };
   }
 
-  drawText(ctx, label, value, canvas)
+  /**
+   * Position everything
+   * @param {Object} layout - From pageLayout()
+   * @param {number} pageHeight - CSS pixels
+   */
+  place(layout, pageHeight)
   {
-    // Clear canvas
+    this.where = layout;
+    const density = pageHeight / 2 * Math.min(window.devicePixelRatio || 1, 2);
+    const fit = (panel, x, y, width, height, units) =>
+    {
+      panel.mesh.position.set(x, y, 5);
+      panel.mesh.scale.set(width, height, 1);
+      // One canvas pixel per screen pixel keeps the text sharp
+      const pixels = Math.max(64, Math.round(width * density));
+      panel.scale = pixels / units;
+      panel.canvas.width = pixels;
+      panel.canvas.height = Math.round(pixels * height / width);
+      panel.texture.dispose(); // The canvas changed size
+    };
+    fit(this.card, layout.card.x, layout.card.y, layout.card.width, layout.card.width * CARD_SHAPE, CARD_WIDTH);
+    fit(this.pad, layout.dial.x, layout.dial.y, layout.dial.diameter, layout.dial.diameter, DIAL);
+    this.drawCard();
+    this.drawPad();
+  }
+
+  /** @private */
+  drawCard()
+  {
+    if (!this.where) return;
+    const
+    {
+      ctx,
+      canvas,
+      texture,
+      scale
+    } = this.card;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.scale(scale, scale);
+    const w = CARD_WIDTH,
+      h = CARD_HEIGHT;
 
-    // Semi-transparent background
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // Plate
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(1, 1, w - 2, h - 2, 11);
+    ctx.clip();
+    const plate = ctx.createLinearGradient(0, 0, 0, h);
+    plate.addColorStop(0, '#22272b');
+    plate.addColorStop(1, '#14171a');
+    ctx.fillStyle = plate;
+    ctx.fillRect(0, 0, w, h);
 
-    // Text styling
-    ctx.font = 'bold 18px monospace';
+    ctx.textBaseline = 'alphabetic';
+    const line = (label, value, y) =>
+    {
+      ctx.textAlign = 'left';
+      ctx.font = `600 13px ${FONT}`;
+      ctx.fillStyle = '#98a2a8';
+      ctx.fillText(label, 14, y);
+      ctx.textAlign = 'right';
+      ctx.font = `500 11px ${FONT}`;
+      ctx.fillText(this.dial.units, w - 13, y);
+      ctx.font = `600 26px ${FONT}`;
+      ctx.fillStyle = '#f4f6f5';
+      ctx.fillText(value, w - 50, y + 2);
+    };
+    const row = (h - FOOT) / 2;
+    line('Elevation', this.dial.elevation, row * 0.5 + 8);
+    line('Windage', this.dial.windage, row * 1.5 + 6);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
+    ctx.fillRect(14, row, w - 28, 1);
+
+    // Bottom line: the call on the last shot, with the frame rate always beside it
+    const middle = h - FOOT / 2 + 1;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    ctx.fillRect(0, h - FOOT, w, FOOT);
     ctx.textBaseline = 'middle';
-
-    // Label (left-aligned)
-    ctx.fillStyle = '#aaaaaa';
-    ctx.textAlign = 'left';
-    ctx.fillText(label, 10, canvas.height / 2);
-
-    // Value (right-aligned) - slightly larger font for value
-    ctx.font = 'bold 20px monospace';
-    ctx.fillStyle = '#ffffff';
+    if (this.impact)
+    {
+      const hit = this.impact === 'hit';
+      const wide = w - 84;
+      ctx.fillStyle = hit ? '#1f8a48' : '#a62c2c';
+      ctx.fillRect(0, h - FOOT, wide, FOOT);
+      ctx.font = `700 17px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(hit ? 'IMPACT' : 'MISS', wide / 2, middle);
+    }
+    else
+    {
+      ctx.font = `600 13px ${FONT}`;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#98a2a8';
+      ctx.fillText('Frame rate', 14, middle);
+    }
+    ctx.font = `600 15px ${FONT}`;
     ctx.textAlign = 'right';
-    ctx.fillText(value, canvas.width - 10, canvas.height / 2);
+    ctx.fillStyle = '#e3e8e7';
+    ctx.fillText(`${this.fps} fps`, w - 13, middle);
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.13)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(1, 1, w - 2, h - 2, 11);
+    ctx.stroke();
+    texture.needsUpdate = true;
+  }
+
+  /** @private A turret seen from above: knurled rim, four sides to press, reset in the middle */
+  drawPad()
+  {
+    if (!this.where) return;
+    const
+    {
+      ctx,
+      canvas,
+      texture,
+      scale
+    } = this.pad;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.scale(scale, scale);
+    const c = DIAL / 2;
+    ctx.translate(c, c);
+    const metal = (radius, top, bottom) =>
+    {
+      const g = ctx.createLinearGradient(0, -radius, 0, radius);
+      g.addColorStop(0, top);
+      g.addColorStop(1, bottom);
+      return g;
+    };
+
+    // Rim with cut teeth
+    ctx.fillStyle = metal(98, '#4a5157', '#1b1f22');
+    ctx.beginPath();
+    ctx.arc(0, 0, 98, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    for (let i = 0; i < 72; i++)
+    {
+      const a = i / 72 * Math.PI * 2;
+      ctx.moveTo(Math.cos(a) * 91, Math.sin(a) * 91);
+      ctx.lineTo(Math.cos(a) * 97.5, Math.sin(a) * 97.5);
+    }
+    ctx.stroke();
+
+    // Face
+    ctx.fillStyle = metal(89, '#2b3135', '#171a1d');
+    ctx.beginPath();
+    ctx.arc(0, 0, 89, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const inner = 98 * RESET_RADIUS;
+    for (const side of SIDES)
+    {
+      const a = -side.angle; // Canvas Y points down
+      if (this.pressed === side.action)
+      {
+        ctx.fillStyle = 'rgba(214, 72, 52, 0.55)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 88, a - Math.PI / 4, a + Math.PI / 4);
+        ctx.arc(0, 0, inner + 3, a + Math.PI / 4, a - Math.PI / 4, true);
+        ctx.fill();
+      }
+      // Split between this side and the next
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a + Math.PI / 4) * (inner + 3), Math.sin(a + Math.PI / 4) * (inner + 3));
+      ctx.lineTo(Math.cos(a + Math.PI / 4) * 88, Math.sin(a + Math.PI / 4) * 88);
+      ctx.stroke();
+
+      // Arrow
+      ctx.save();
+      ctx.rotate(a);
+      ctx.strokeStyle = '#dfe4e3';
+      ctx.lineWidth = 3.6;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(73, -9);
+      ctx.lineTo(81, 0);
+      ctx.lineTo(73, 9);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = '#f4f6f5';
+      ctx.font = `700 25px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(side.label, Math.cos(a) * 55, Math.sin(a) * 55 + 1.5);
+    }
+
+    // Reset
+    ctx.fillStyle = this.pressed === 'dialReset' ? '#b8432f' : metal(inner, '#3b4247', '#202428');
+    ctx.beginPath();
+    ctx.arc(0, 0, inner, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.strokeStyle = '#f4f6f5';
+    ctx.fillStyle = '#f4f6f5';
+    ctx.lineWidth = 3.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 13, -Math.PI * 0.32, Math.PI * 1.35);
+    ctx.stroke();
+    ctx.beginPath(); // Arrow head at the open end of the circle
+    ctx.moveTo(1.5, -16.5);
+    ctx.lineTo(-10.5, -17.5);
+    ctx.lineTo(-4.5, -6.5);
+    ctx.fill();
+    texture.needsUpdate = true;
   }
 
   updateDial(elevationMRAD, windageMRAD, scopeType = 'mrad')
   {
     // Convert to display units using BTK conversion functions
-    let elevationValue, windageValue, unitsLabel;
-    if (scopeType === 'moa')
-    {
-      elevationValue = btk.Conversions.mradToMoa(elevationMRAD);
-      windageValue = btk.Conversions.mradToMoa(windageMRAD);
-      unitsLabel = 'MOA';
-    }
-    else
-    {
-      elevationValue = elevationMRAD;
-      windageValue = windageMRAD;
-      unitsLabel = 'MRAD';
-    }
-
+    const moa = scopeType === 'moa';
+    const elevation = moa ? btk.Conversions.mradToMoa(elevationMRAD) : elevationMRAD;
+    const windage = moa ? btk.Conversions.mradToMoa(windageMRAD) : windageMRAD;
     // Decimal precision: 2 for MOA, 1 for MRAD
-    const decimals = (unitsLabel === 'MOA') ? 2 : 1;
-
-    // Update elevation display
-    if (this.elevationCanvas)
-    {
-      const ctx = this.elevationCanvas.getContext('2d');
-      // Format: "2.34U MOA" or "1.5D MRAD"
-      const elevStr = `${Math.abs(elevationValue).toFixed(decimals)}${elevationValue >= 0 ? 'U' : 'D'} ${unitsLabel}`;
-      this.drawText(ctx, 'Elevation:', elevStr, this.elevationCanvas);
-      if (this.elevationMesh && this.elevationMesh.material.map)
-      {
-        this.elevationMesh.material.map.needsUpdate = true;
-      }
-    }
-
-    // Update windage display
-    if (this.windageCanvas)
-    {
-      const ctx = this.windageCanvas.getContext('2d');
-      // Format: "1.23R MOA" or "0.3L MRAD"
-      const windageStr = `${Math.abs(windageValue).toFixed(decimals)}${windageValue <= 0 ? 'R' : 'L'} ${unitsLabel}`;
-      this.drawText(ctx, 'Windage:', windageStr, this.windageCanvas);
-      if (this.windageMesh && this.windageMesh.material.map)
-      {
-        this.windageMesh.material.map.needsUpdate = true;
-      }
-    }
+    const decimals = moa ? 2 : 1;
+    this.dial = {
+      elevation: `${Math.abs(elevation).toFixed(decimals)} ${elevation >= 0 ? 'U' : 'D'}`,
+      windage: `${Math.abs(windage).toFixed(decimals)} ${windage <= 0 ? 'R' : 'L'}`,
+      units: moa ? 'MOA' : 'MRAD'
+    };
+    this.drawCard();
   }
 
   /**
@@ -201,15 +334,10 @@ export class HUD
    */
   updateFrameRate(fps)
   {
-    if (!this.frameRateCanvas) return;
-
-    const ctx = this.frameRateCanvas.getContext('2d');
-    const fpsStr = `${fps.toFixed(1)} FPS`;
-    this.drawText(ctx, 'Frame Rate:', fpsStr, this.frameRateCanvas);
-    if (this.frameRateMesh && this.frameRateMesh.material.map)
-    {
-      this.frameRateMesh.material.map.needsUpdate = true;
-    }
+    const rounded = Math.round(fps);
+    if (rounded === this.fps) return;
+    this.fps = rounded;
+    this.drawCard();
   }
 
   /**
@@ -218,227 +346,59 @@ export class HUD
    */
   updateImpactStatus(impactInfo)
   {
-    if (!this.impactCanvas) return;
-
-    const ctx = this.impactCanvas.getContext('2d');
-
-    // Clear canvas
-    ctx.clearRect(0, 0, this.impactCanvas.width, this.impactCanvas.height);
-
-    if (!impactInfo)
-    {
-      // No impact yet - show nothing or "Ready"
-      return;
-    }
-
-    // Semi-transparent background
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-    ctx.fillRect(0, 0, this.impactCanvas.width, this.impactCanvas.height);
-
-    // Text styling
-    ctx.font = 'bold 15px monospace';
-    ctx.textBaseline = 'middle';
-
-    if (impactInfo.type === 'hit')
-    {
-      // Hit - green text, centered
-      ctx.font = 'bold 18px monospace';
-      ctx.fillStyle = '#00ff00'; // Green
-      ctx.textAlign = 'center';
-      ctx.fillText('IMPACT', this.impactCanvas.width / 2, this.impactCanvas.height / 2);
-    }
-    else if (impactInfo.type === 'miss')
-    {
-      // Miss - red text, centered
-      ctx.font = 'bold 18px monospace';
-      ctx.fillStyle = '#ff0000'; // Red
-      ctx.textAlign = 'center';
-      ctx.fillText('MISS', this.impactCanvas.width / 2, this.impactCanvas.height / 2);
-    }
-
-    if (this.impactMesh && this.impactMesh.material.map)
-    {
-      this.impactMesh.material.map.needsUpdate = true;
-    }
+    const impact = impactInfo?.type ?? null;
+    if (impact === this.impact) return;
+    this.impact = impact;
+    this.drawCard();
   }
 
-  createDialButtons()
+  /** Light up a side of the dial for a moment */
+  showPress(action)
   {
-    // Create dial buttons in a cross/d-pad pattern next to HUD
-    const buttonSize = 0.16; // Normalized size
-    const gap = 0.025;
-    const step = buttonSize + gap;
-
-    // Calculate position based on HUD dimensions
-    const hudMargin = 0.05;
-    const hudWidth = 0.6;
-    const padding = 0.08; // Gap between HUD and dial buttons
-
-    // dialButtonBaseX is where the CENTER button goes
-    // Left button is at (dialButtonBaseX - step), so its left edge is at (dialButtonBaseX - step - buttonSize/2)
-    // We want: hudMargin + hudWidth + padding = dialButtonBaseX - step - buttonSize/2
-    // So: dialButtonBaseX = hudMargin + hudWidth + padding + step + buttonSize/2
-    this.dialButtonBaseX = hudMargin + hudWidth + padding + step + buttonSize / 2;
-    const centerY = 0.65; // Lower - away from top edge
-
-    // Cross pattern:
-    //     U
-    //   L ⟲ R
-    //     D
-
-    // offsetX is relative to dialButtonBaseX, Y is absolute
-    // Up (top center)
-    this.dialButtons.push(this.createDialButton('U', buttonSize, 0, centerY + step, 'dialUp'));
-    // Left
-    this.dialButtons.push(this.createDialButton('L', buttonSize, -step, centerY, 'dialLeft'));
-    // Center (reset)
-    this.dialButtons.push(this.createDialButton('⟲', buttonSize, 0, centerY, 'dialReset'));
-    // Right
-    this.dialButtons.push(this.createDialButton('R', buttonSize, step, centerY, 'dialRight'));
-    // Down (bottom center)
-    this.dialButtons.push(this.createDialButton('D', buttonSize, 0, centerY - step, 'dialDown'));
-  }
-
-  createDialButton(label, size, offsetX, y, action)
-  {
-    // Create canvas for button
-    const canvasSize = 96;
-    const canvas = document.createElement('canvas');
-    canvas.width = canvasSize;
-    canvas.height = canvasSize;
-    const ctx = canvas.getContext('2d');
-
-    // Draw button background
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-    ctx.beginPath();
-    ctx.roundRect(3, 3, canvasSize - 6, canvasSize - 6, 10);
-    ctx.fill();
-
-    // Draw label
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 48px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, canvasSize / 2, canvasSize / 2);
-
-    // Create texture and mesh
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.needsUpdate = true;
-    this.hudTextures.push(texture);
-    this.hudCanvases.push(canvas);
-
-    const material = new THREE.MeshBasicMaterial(
+    clearTimeout(this.pressTimer);
+    this.pressTimer = setTimeout(() =>
     {
-      map: texture,
-      transparent: true,
-      depthTest: false,
-      depthWrite: false
-    });
-
-    const geometry = new THREE.PlaneGeometry(size, size);
-    const mesh = new THREE.Mesh(geometry, material);
-    // Initial position - will be updated by updatePositions()
-    mesh.position.set(0, y, 5);
-    mesh.renderOrder = 1001;
-    mesh.frustumCulled = false;
-
-    this.compositionScene.add(mesh);
-    // Don't add to hudMeshes - dial buttons tracked separately
-
-    return {
-      mesh,
-      action,
-      offsetX, // Offset from dialButtonBaseX
-      x: 0, // Actual X position, updated by updatePositions()
-      y,
-      size
-    };
+      this.pressed = null;
+      this.drawPad();
+    }, PRESS_MS);
+    if (this.pressed === action) return;
+    this.pressed = action;
+    this.drawPad();
   }
 
   /**
-   * Check if a click/touch hit a dial button
-   * @param {number} normX - Normalized X coordinate (-aspect to +aspect)
-   * @param {number} normY - Normalized Y coordinate (-1 to +1)
+   * Which part of the dial is at a point
+   * @param {number} normX - Page X (-aspect to +aspect)
+   * @param {number} normY - Page Y (-1 to +1)
    * @returns {string|null} - Action name if hit, null otherwise
    */
   getDialButtonHit(normX, normY)
   {
-    for (const btn of this.dialButtons)
-    {
-      const halfSize = btn.size / 2;
-      if (normX >= btn.x - halfSize && normX <= btn.x + halfSize &&
-        normY >= btn.y - halfSize && normY <= btn.y + halfSize)
-      {
-        return btn.action;
-      }
-    }
-    return null;
+    if (!this.where) return null;
+    const dx = normX - this.where.dial.x,
+      dy = normY - this.where.dial.y;
+    const r = Math.hypot(dx, dy) / (this.where.dial.diameter / 2);
+    if (r > 1.04) return null;
+    if (r < RESET_RADIUS) return 'dialReset';
+    if (Math.abs(dx) > Math.abs(dy)) return dx > 0 ? 'dialRight' : 'dialLeft';
+    return dy > 0 ? 'dialUp' : 'dialDown';
   }
 
   setVisible(visible)
   {
-    this.visible = visible;
-    for (const mesh of this.hudMeshes)
-    {
-      mesh.visible = visible;
-    }
-  }
-
-  updatePositions()
-  {
-    // Update X positions based on current camera bounds
-    // Composition camera is orthographic with dynamic left/right bounds based on aspect
-    const leftEdge = this.compositionCamera.left;
-
-    for (const mesh of this.hudMeshes)
-    {
-      const marginFromLeft = mesh.userData.marginFromLeft;
-      const displayWidth = mesh.userData.displayWidth;
-      if (marginFromLeft !== undefined && displayWidth !== undefined)
-      {
-        // HUD text elements - position from left edge
-        mesh.position.x = leftEdge + marginFromLeft + displayWidth / 2;
-      }
-    }
-
-    // Update dial button positions
-    for (const btn of this.dialButtons)
-    {
-      // Reposition relative to left edge
-      btn.mesh.position.x = leftEdge + this.dialButtonBaseX + btn.offsetX;
-      btn.x = btn.mesh.position.x; // Update hit detection bounds
-    }
+    this.card.mesh.visible = visible;
   }
 
   dispose()
   {
-    // Remove HUD text meshes from scene
-    for (const mesh of this.hudMeshes)
+    clearTimeout(this.pressTimer);
+    this.where = null;
+    for (const panel of [this.card, this.pad])
     {
-      this.compositionScene.remove(mesh);
-      if (mesh.geometry) mesh.geometry.dispose();
-      if (mesh.material)
-      {
-        if (mesh.material.map) mesh.material.map.dispose();
-        mesh.material.dispose();
-      }
+      this.compositionScene?.remove(panel.mesh);
+      panel.mesh.geometry.dispose();
+      panel.mesh.material.dispose();
+      panel.texture.dispose();
     }
-
-    // Remove dial button meshes
-    for (const btn of this.dialButtons)
-    {
-      this.compositionScene.remove(btn.mesh);
-      if (btn.mesh.geometry) btn.mesh.geometry.dispose();
-      if (btn.mesh.material)
-      {
-        if (btn.mesh.material.map) btn.mesh.material.map.dispose();
-        btn.mesh.material.dispose();
-      }
-    }
-
-    this.hudMeshes = [];
-    this.hudTextures = [];
-    this.hudCanvases = [];
-    this.dialButtons = [];
   }
 }

@@ -139,7 +139,8 @@ export class Boar
     const firstWaypoint = path[0];
     // If waypoint includes explicit Y, use it; otherwise position so bottom is at ground level
     this.groundYOffset = (firstWaypoint.y !== undefined) ? firstWaypoint.y : -box.min.y;
-    this.boarGroup.position.set(firstWaypoint.x, this.groundYOffset, firstWaypoint.z);
+    this.boarGroup.rotation.order = 'YXZ'; // Heading, then slope, then the death roll
+    this.boarGroup.position.set(firstWaypoint.x, BoarFactory.groundAt(firstWaypoint.x, firstWaypoint.z) + this.groundYOffset, firstWaypoint.z);
 
     // Add to scene
     this.scene.add(this.boarGroup);
@@ -349,7 +350,7 @@ export class Boar
     this.boarGroup.rotation.y = 0;
 
     // Update visual position
-    this.boarGroup.position.set(startPos.x, this.groundYOffset, startPos.z);
+    this.boarGroup.position.set(startPos.x, BoarFactory.groundAt(startPos.x, startPos.z) + this.groundYOffset, startPos.z);
 
     // Reset opacity to 0 (will fade in)
     this.boarGroup.traverse((child) =>
@@ -448,7 +449,7 @@ export class Boar
 
         // Slight drop as it falls (but keep it above ground)
         const dropAmount = t * 0.05; // Small drop for realism
-        this.boarGroup.position.y = Math.max(this.groundYOffset - dropAmount, this.groundYOffset - 0.05);
+        this.boarGroup.position.y = BoarFactory.groundAt(this.boarGroup.position.x, this.boarGroup.position.z) + this.groundYOffset - dropAmount;
 
         // Update collider during death animation
         this.updateColliderTransform();
@@ -598,8 +599,12 @@ export class Boar
       this.position.addScaledVector(moveDir, moveDistance);
 
       // Update boar group position and rotation
-      this.boarGroup.position.set(this.position.x, this.groundYOffset, this.position.z);
+      this.boarGroup.position.set(this.position.x, BoarFactory.groundAt(this.position.x, this.position.z) + this.groundYOffset, this.position.z);
       this.boarGroup.rotation.y = this.facingAngle;
+      // Nose up or down with the slope (the model faces +Z)
+      const fx = Math.sin(this.facingAngle) * 0.5,
+        fz = Math.cos(this.facingAngle) * 0.5;
+      this.boarGroup.rotation.x = -Math.atan(BoarFactory.groundAt(this.position.x + fx, this.position.z + fz) - BoarFactory.groundAt(this.position.x - fx, this.position.z - fz));
     }
 
     // Update collider transform to match new position/rotation
@@ -680,6 +685,9 @@ export class Boar
  */
 export class BoarFactory
 {
+  /** Ground height in meters at x, z. Set by the simulator. */
+  static groundAt = () => 0;
+
   /** @type {Boar[]} */
   static boars = [];
 

@@ -4,10 +4,47 @@ import
   Config
 }
 from './config.js';
+import
+{
+  weather
+}
+from './Environment.js';
+import
+{
+  SHADOW_LAYER
+}
+from './RackShadows.js';
 
 // Atlas configuration - texture is 2x width for front/back halves
 const ATLAS_TILE_WIDTH = 1024; // 2x for front/back
 const ATLAS_TILE_HEIGHT = 512;
+
+// Chain links, meters
+const LINK_PITCH = 0.036;
+const LINK_WIRE_RADIUS = 0.0045;
+const LINK_HALF_WIDTH = 0.0105;
+
+/** Eye bolt under the beam that a chain hangs from, meters */
+export const EYE_BOLT = {
+  radius: 0.017, // Middle of the wire
+  wire: 0.0045,
+  below: 0.024 // Middle of the eye below the underside of the beam
+};
+/** Where the top link rests in the eye, below the middle of the beam */
+export function eyeDrop()
+{
+  return Config.TARGET_CONFIG.beamRadius + EYE_BOLT.below + EYE_BOLT.radius - LINK_WIRE_RADIUS;
+}
+const DENT_DEPTH = '0.010'; // m the full range of the texture's height stands for, exaggerated to show at 100 yd
+const CHAIN_STIFFNESS = 10000; // N/m, SPRING_CONSTANT in steel_target.h
+// How far above the plate's edge the chain rests in the ring on the plate. It takes up what is
+// left over when the chain is not a whole number of links.
+const LUG_HEIGHT = 0.012,
+  LUG_LOWEST = 0.008,
+  LUG_HIGHEST = 0.022;
+// How far from the twist axis a chain rides when the pair is wound together. Matches
+// CHAIN_TOUCH_RADIUS in steel_target.h, so what is drawn is what the physics does.
+const CHAIN_TOUCH_RADIUS = 0.015;
 
 /**
  * Wrapper class for C++ SteelTarget physics object.
@@ -49,6 +86,7 @@ export class SteelTarget
     if (!position) throw new Error('Position is required');
     if (width === undefined || width === null) throw new Error('Width is required');
     if (height === undefined || height === null) throw new Error('Height is required');
+    this.width = Math.max(width, height); // Meters, for the sound of a hit
 
     const btk = window.btk;
 
@@ -92,12 +130,12 @@ export class SteelTarget
 
     const leftWorldFixed = new btk.Vector3D(
       leftWorldAttach.x + this.outwardOffset,
-      beamHeight,
+      beamHeight - eyeDrop(),
       leftWorldAttach.z
     );
     const rightWorldFixed = new btk.Vector3D(
       rightWorldAttach.x - this.outwardOffset,
-      beamHeight,
+      beamHeight - eyeDrop(),
       rightWorldAttach.z
     );
 
@@ -111,8 +149,27 @@ export class SteelTarget
     leftWorldFixed.delete();
     rightWorldFixed.delete();
 
-    // Chain instance indices (assigned by factory)
-    this.chainInstanceIndices = [null, null];
+    // Fixed end, plate end and hanging length of each chain
+    this.chains = [];
+    const anchors = this.steelTarget.getAnchors();
+    // The physics hangs plates on springs, which a big gong stretches by this much
+    const sag = this.steelTarget.getMass() * 9.81 / anchors.size() / CHAIN_STIFFNESS;
+    for (let i = 0; i < anchors.size(); i++)
+    {
+      const anchor = anchors.get(i);
+      const hangs = anchor.restLength + sag;
+      const links = Math.max(1, Math.round((hangs - LUG_HEIGHT) / LINK_PITCH));
+      this.chains.push(
+      {
+        top: new THREE.Vector3(anchor.worldFixed.x, anchor.worldFixed.y, anchor.worldFixed.z),
+        local: anchor.localAttachment, // btk.Vector3D, owned by this target
+        rest: hangs,
+        links,
+        lug: THREE.MathUtils.clamp(hangs - links * LINK_PITCH, LUG_LOWEST, LUG_HIGHEST),
+        firstLink: null // Assigned by factory
+      });
+      anchor.worldFixed.delete();
+    }
   }
 
   /**
@@ -153,66 +210,94 @@ export class SteelTarget
   }
 
   /**
-   * Update chain positions
+   * Lay each chain link by link between its eye bolt and the plate. A plate knocked upward
+   * leaves slack, which bows out behind. One that has spun past about half a turn has its
+   * two chains wound round each other.
    */
   updateChainLines()
   {
-    if (!this.steelTarget) return;
+    const mesh = SteelTargetFactory.chainMesh;
+    if (!this.steelTarget || !mesh || this.chains.length !== 2) return;
 
-    const anchors = this.steelTarget.getAnchors();
-    if (anchors.size() === 0) return;
-
-    if (SteelTargetFactory.chainMesh && this.chainInstanceIndices[0] !== null)
+    const TOUCH = CHAIN_TOUCH_RADIUS;
+    const turn = this.steelTarget.getOrientation();
+    const facing = SteelTargetFactory._quaternion.set(turn.x, turn.y, turn.z, turn.w).normalize();
+    turn.delete();
+    const plateUp = new THREE.Vector3(0, 1, 0).applyQuaternion(facing);
+    const bottoms = this.chains.map((chain) =>
     {
-      const instanceMatrix = new THREE.Matrix4();
-      const up = new THREE.Vector3(0, 1, 0);
-      const chainDirection = new THREE.Vector3();
+      const w = this.steelTarget.localToWorld(chain.local);
+      const v = new THREE.Vector3(w.x, w.y, w.z);
+      w.delete();
+      return v.addScaledVector(plateUp, chain.lug);
+    });
+    const tops = this.chains.map(chain => chain.top);
+    const middleLow = bottoms[0].clone().add(bottoms[1]).multiplyScalar(0.5);
+    const middleHigh = tops[0].clone().add(tops[1]).multiplyScalar(0.5);
+    const radiusLow = Math.max(TOUCH * 1.01, middleLow.distanceTo(bottoms[0]));
+    const radiusHigh = Math.max(TOUCH * 1.01, middleHigh.distanceTo(tops[0]));
+    const angleLow = Math.acos(TOUCH / radiusLow);
+    const angleHigh = Math.acos(TOUCH / radiusHigh);
+    const twist = this.steelTarget.getTwist();
+    const way = Math.sign(twist);
+    const wound = Math.abs(twist) - angleLow - angleHigh; // Radians spent on the column
+    const spoke = (angle, out) => out.set(Math.cos(angle) * TOUCH, 0, -Math.sin(angle) * TOUCH);
 
-      for (let i = 0; i < Math.min(anchors.size(), 2); i++)
+    const at = new THREE.Vector3(),
+      last = new THREE.Vector3(),
+      a = new THREE.Vector3(),
+      along = new THREE.Vector3(),
+      x = new THREE.Vector3(),
+      z = new THREE.Vector3(),
+      right = new THREE.Vector3(1, 0, 0);
+    const matrix = SteelTargetFactory._matrix;
+    this.chains.forEach((chain, c) =>
+    {
+      const from = bottoms[c];
+      const length = from.distanceTo(chain.top);
+      const bow = -Math.sqrt(Math.max(0, 0.375 * length * (chain.rest - chain.lug - length))); // Downrange
+      const out = chain.top.clone().sub(middleHigh);
+      const topAngle = Math.atan2(-out.z, out.x);
+      const start = from.clone().sub(middleLow);
+      last.copy(from);
+      for (let i = 0; i < chain.links; i++)
       {
-        const instanceIndex = this.chainInstanceIndices[i];
-        if (instanceIndex === null) continue;
-
-        // anchor's Vector3D fields materialize as owning WASM handles and must
-        // be deleted alongside the localToWorld result
-        const anchor = anchors.get(i);
-        const localAttachment = anchor.localAttachment;
-        const worldFixed = anchor.worldFixed;
-        const attachWorld = this.steelTarget.localToWorld(localAttachment);
-
-        const fixed = new THREE.Vector3(
-          worldFixed.x,
-          worldFixed.y,
-          worldFixed.z
-        );
-        const attach = new THREE.Vector3(
-          attachWorld.x,
-          attachWorld.y,
-          attachWorld.z
-        );
-
-        chainDirection.subVectors(attach, fixed);
-        const chainLength = chainDirection.length();
-        chainDirection.normalize();
-
-        const midpoint = new THREE.Vector3();
-        midpoint.addVectors(fixed, attach);
-        midpoint.multiplyScalar(0.5);
-
-        const quaternion = new THREE.Quaternion();
-        quaternion.setFromUnitVectors(up, chainDirection);
-        const scale = new THREE.Vector3(1, chainLength, 1);
-
-        instanceMatrix.compose(midpoint, quaternion, scale);
-        SteelTargetFactory.chainMesh.setMatrixAt(instanceIndex, instanceMatrix);
-
-        attachWorld.delete();
-        localAttachment.delete();
-        worldFixed.delete();
+        const t = (i + 1) / chain.links;
+        if (wound <= 0)
+        {
+          at.lerpVectors(from, chain.top, t);
+          at.z += bow * 4 * t * (1 - t);
+        }
+        else
+        {
+          // In to the column, round it, and out again, at an even slope
+          const s1 = radiusLow * Math.sin(angleLow);
+          const s3 = radiusHigh * Math.sin(angleHigh);
+          const s = t * (s1 + s3 + wound * TOUCH);
+          const low = topAngle + twist - way * angleLow;
+          if (s < s1) at.lerpVectors(start, spoke(low, a), s / s1);
+          else if (s < s1 + wound * TOUCH) spoke(low - way * (s - s1) / TOUCH, at);
+          else at.lerpVectors(spoke(topAngle + way * angleHigh, a), out, (s - s1 - wound * TOUCH) / s3);
+          at.add(a.lerpVectors(middleLow, middleHigh, t));
+        }
+        along.subVectors(at, last);
+        const reach = along.length() / LINK_PITCH;
+        along.normalize();
+        z.crossVectors(right, along).normalize();
+        x.crossVectors(along, z);
+        // Every other link sits a quarter turn round, starting square to the ring on the plate
+        if (i % 2 === 0) matrix.makeBasis(z, along.multiplyScalar(reach), x.negate());
+        else matrix.makeBasis(x, along.multiplyScalar(reach), z);
+        matrix.setPosition(last.add(at).multiplyScalar(0.5));
+        mesh.setMatrixAt(chain.firstLink + i, matrix);
+        last.copy(at);
       }
-
-      SteelTargetFactory.chainMesh.instanceMatrix.needsUpdate = true;
-    }
+      // The ring welded to the plate, flat to it and half sunk in its edge
+      matrix.makeRotationFromQuaternion(facing);
+      matrix.setPosition(at.copy(from).addScaledVector(plateUp, -LINK_PITCH / 2));
+      mesh.setMatrixAt(chain.firstLink + chain.links, matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
   }
 
   /**
@@ -256,6 +341,8 @@ export class SteelTarget
    */
   dispose()
   {
+    this.chains.forEach(chain => chain.local.delete());
+    this.chains = [];
     if (this.steelTarget)
     {
       this.steelTarget.delete();
@@ -266,7 +353,6 @@ export class SteelTarget
     this.vertexOffset = null;
     this.vertexCount = null;
     this.atlasOffset = null;
-    this.chainInstanceIndices = [null, null];
   }
 }
 
@@ -293,12 +379,13 @@ export class SteelTargetFactory
   static nextInstanceId = 0;
 
   // Chain instancing
+  static linkSides = [12, 5]; // See Quality.js
   static chainMesh = null;
   static chainScene = null;
-  static nextChainInstanceIndex = 0;
 
   // Scene reference
   static scene = null;
+  static uniforms = null;
 
   /**
    * Create a new steel target (adds to pending, no mesh yet)
@@ -317,10 +404,12 @@ export class SteelTargetFactory
    * Initialize instanced meshes after all targets are created.
    * Call this once after all targets exist.
    * @param {THREE.Scene} scene
+   * @param {Object} uniforms - Landscape uniforms, for weathering and shadows
    */
-  static initializeMergedMesh(scene)
+  static initializeMergedMesh(scene, uniforms)
   {
     this.scene = scene;
+    this.uniforms = uniforms;
     const targets = [...this.allTargets];
     const numTargets = targets.length;
 
@@ -387,8 +476,8 @@ export class SteelTargetFactory
     if (rectTargets.length > 0)
     {
       this.rectInstancedMesh = new THREE.InstancedMesh(unitQuadGeometry, rectMaterial, rectTargets.length);
-      this.rectInstancedMesh.castShadow = true;
-      this.rectInstancedMesh.receiveShadow = true;
+      this.rectInstancedMesh.layers.enable(SHADOW_LAYER);
+      this.rectInstancedMesh.frustumCulled = false;
       this.setupInstanceMatrices(this.rectInstancedMesh, rectTargets);
       scene.add(this.rectInstancedMesh);
       console.log(`  Created rect instanced mesh: ${rectTargets.length} instances`);
@@ -397,8 +486,8 @@ export class SteelTargetFactory
     if (ovalTargets.length > 0)
     {
       this.ovalInstancedMesh = new THREE.InstancedMesh(unitCircleGeometry, ovalMaterial, ovalTargets.length);
-      this.ovalInstancedMesh.castShadow = true;
-      this.ovalInstancedMesh.receiveShadow = true;
+      this.ovalInstancedMesh.layers.enable(SHADOW_LAYER);
+      this.ovalInstancedMesh.frustumCulled = false;
       this.setupInstanceMatrices(this.ovalInstancedMesh, ovalTargets);
       scene.add(this.ovalInstancedMesh);
       console.log(`  Created oval instanced mesh: ${ovalTargets.length} instances`);
@@ -579,72 +668,67 @@ export class SteelTargetFactory
   /**
    * Create material with texture array for instanced rendering
    */
-  static createInstancedMaterial()
+  static createInstancedMaterial(paint = this.atlasTexture, uniforms = this.uniforms)
   {
     const material = new THREE.MeshStandardMaterial(
     {
       side: THREE.DoubleSide,
-      roughness: 0.7,
-      metalness: 0.1,
+      roughness: 0.55,
+      metalness: 0.0,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1
     });
-
-    material.onBeforeCompile = (shader) =>
+    return weather(material, uniforms,
     {
-      // Add per-instance target index attribute and varying
-      shader.vertexShader = `
-        attribute float instanceTargetIndex;
-        varying float vTargetIndex;
-        varying vec2 vUv;
-      ` + shader.vertexShader;
-
-      // Pass target index to fragment shader
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <uv_vertex>',
-        `
-        #include <uv_vertex>
-        vTargetIndex = instanceTargetIndex;
-        vUv = uv;
-        `
-      );
-
-      // Add texture array uniform
-      shader.uniforms.mapArray = {
-        value: this.atlasTexture
-      };
-
-      shader.fragmentShader = `
-        uniform sampler2DArray mapArray;
-        varying float vTargetIndex;
-        varying vec2 vUv;
-      ` + shader.fragmentShader;
-
-      // Sample texture array (or use gray for edge faces with negative UVs)
-      shader.fragmentShader = shader.fragmentShader.replace(
-        'vec4 diffuseColor = vec4( diffuse, opacity );',
-        `
-        vec4 diffuseColor;
-        if (vUv.x < 0.0) {
-          // Edge face - metal gray
-          diffuseColor = vec4(0.55, 0.55, 0.55, opacity);
+      key: 'plate',
+      surface: `
+        float wear = texture2D(uNoise, vWeather.xy * 1.7 + vTargetIndex * 0.37).r;
+        float fine = texture2D(uNoise, vWeather.xy * 9.0 + vTargetIndex * 0.71).g;
+        if (vPlateUv.x < 0.0) {
+          // Flame-cut edge: brown scale
+          diffuseColor.rgb = mix(vec3(0.16, 0.13, 0.11), vec3(0.24, 0.12, 0.06), smoothstep(0.4, 0.7, wear));
+          rough = 0.75;
+          metal = 0.35;
         } else {
-          // Front/back face - sample texture array
-          vec4 texColor = texture(mapArray, vec3(vUv, vTargetIndex));
-          diffuseColor = texColor;
-        }
-        `
-      );
-
-      // Remove default map sampling
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <map_fragment>',
-        '// map_fragment replaced by texture array sampling'
-      );
-    };
-
-    return material;
+          diffuseColor = vec4(pow(texture(mapArray, vec3(vPlateUv, vTargetIndex)).rgb, vec3(2.2)), 1.0);
+          // Paint is far from grey, so whatever is grey has been shot bare
+          float hi = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
+          float lo = min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
+          float bare = 1.0 - smoothstep(0.05, 0.5, (hi - lo) / max(hi, 0.01));
+          // Sun-faded, dusty paint
+          vec3 paint = mix(diffuseColor.rgb, vec3(0.42, 0.30, 0.22), 0.02 + 0.10 * smoothstep(0.45, 0.75, wear)) * (0.62 + 0.36 * fine);
+          // 0.267 is the bare metal color of the texture, which hits make brighter or smear with lead
+          float shine = clamp(hi / 0.267, 0.25, 1.9);
+          diffuseColor.rgb = mix(paint, vec3(0.42, 0.42, 0.43) * shine * (0.85 + 0.3 * fine), bare);
+          rough = mix(0.62, mix(0.62, 0.36, smoothstep(0.4, 1.5, shine)), bare);
+          metal = bare * 0.7 * smoothstep(0.2, 1.1, shine);
+        }`,
+      extend: (shader) =>
+      {
+        // Per-instance layer of the texture array
+        shader.uniforms.mapArray = {
+          value: paint
+        };
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nattribute float instanceTargetIndex;\nvarying float vTargetIndex;\nvarying vec2 vPlateUv;')
+          .replace('#include <uv_vertex>', '#include <uv_vertex>\nvTargetIndex = instanceTargetIndex;\nvPlateUv = uv;');
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform highp sampler2DArray mapArray;\nvarying float vTargetIndex;\nvarying vec2 vPlateUv;')
+          .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+            if (vPlateUv.x >= 0.0) {
+              // Chipped paint has an edge and every hit leaves a shallow dish
+              vec2 uvX = dFdx(vPlateUv), uvY = dFdy(vPlateUv);
+              float height = texture(mapArray, vec3(vPlateUv, vTargetIndex)).a;
+              float riseX = (texture(mapArray, vec3(vPlateUv + uvX, vTargetIndex)).a - height) * ${DENT_DEPTH};
+              float riseY = (texture(mapArray, vec3(vPlateUv + uvY, vTargetIndex)).a - height) * ${DENT_DEPTH};
+              vec3 alongX = dFdx(-vViewPosition), alongY = dFdy(-vViewPosition);
+              vec3 slopeX = cross(alongY, normal), slopeY = cross(normal, alongX);
+              float area = dot(alongX, slopeX) * faceDirection;
+              normal = normalize(abs(area) * normal - sign(area) * (riseX * slopeX + riseY * slopeY));
+            }`);
+      }
+    });
   }
 
   // Reusable objects for matrix computation
@@ -708,37 +792,83 @@ export class SteelTargetFactory
    */
   static initializeChainInstancing(scene)
   {
-    const totalChains = this.allTargets.size * 2;
-    if (totalChains === 0) return;
-
-    this.chainScene = scene;
-
-    const chainRadius = Config.TARGET_CONFIG.chainRadius;
-    const chainGeometry = new THREE.CylinderGeometry(chainRadius, chainRadius, 1.0, 8);
-    chainGeometry.computeVertexNormals();
-
-    const chainMaterial = new THREE.MeshStandardMaterial(
-    {
-      color: 0x666666,
-      roughness: 0.5,
-      metalness: 0.6
-    });
-
-    this.chainMesh = new THREE.InstancedMesh(chainGeometry, chainMaterial, totalChains);
-    this.chainMesh.castShadow = true;
-    this.chainMesh.receiveShadow = true;
-    scene.add(this.chainMesh);
-
-    let instanceIndex = 0;
+    let links = 0;
     for (const target of this.allTargets)
     {
-      target.chainInstanceIndices = [instanceIndex++, instanceIndex++];
+      for (const chain of target.chains)
+      {
+        chain.firstLink = links;
+        links += chain.links + 1; // And the ring on the plate
+      }
     }
+    if (links === 0) return;
+
+    this.chainScene = scene;
+    const material = weather(new THREE.MeshStandardMaterial(
+    {
+      color: 0x6d6a66,
+      roughness: 0.5,
+      metalness: 0.8
+    }), this.uniforms,
+    {
+      key: 'chain',
+      surface: `
+        float rust = smoothstep(0.50, 0.68, texture2D(uNoise, vWeather.xy * 2.3).b);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.10, 0.05), rust * 0.7);
+        rough = mix(rough, 0.85, rust);
+        metal = mix(metal, 0.2, rust);`
+    });
+    this.chainMesh = new THREE.InstancedMesh(this.createLinkGeometry(...this.linkSides), material, links);
+    this.chainMesh.layers.enable(SHADOW_LAYER);
+    this.chainMesh.frustumCulled = false;
+    this.chainMesh.raycast = () =>
+    {}; // Focus on the plate, not the gaps between links
+    scene.add(this.chainMesh);
 
     for (const target of this.allTargets)
     {
       target.updateChainLines();
     }
+  }
+
+  /** Change how finely chain links are modeled */
+  static setLinkSides(sides)
+  {
+    if (String(sides) === String(this.linkSides)) return;
+    this.linkSides = sides;
+    if (!this.chainMesh) return;
+    this.chainMesh.geometry.dispose();
+    this.chainMesh.geometry = this.createLinkGeometry(...sides);
+  }
+
+  /** One oval link, LINK_PITCH between the centers of its neighbors, standing along Y */
+  static createLinkGeometry(around, sides)
+  {
+    const positions = [],
+      index = [];
+    const halfLength = LINK_PITCH / 2 + LINK_WIRE_RADIUS;
+    for (let i = 0; i < around; i++)
+    {
+      const angle = i / around * Math.PI * 2;
+      const cx = Math.sign(Math.cos(angle)) * Math.abs(Math.cos(angle)) ** 0.7 * LINK_HALF_WIDTH;
+      const cy = Math.sin(angle) * halfLength;
+      for (let k = 0; k < sides; k++)
+      {
+        const phi = k / sides * Math.PI * 2;
+        const r = Math.cos(phi) * LINK_WIRE_RADIUS;
+        positions.push(cx + Math.cos(angle) * r, cy + Math.sin(angle) * r, Math.sin(phi) * LINK_WIRE_RADIUS);
+        const a = i * sides + k,
+          b = i * sides + (k + 1) % sides,
+          c = (i + 1) % around * sides + k,
+          d = (i + 1) % around * sides + (k + 1) % sides;
+        index.push(a, c, b, b, c, d);
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setIndex(index);
+    geometry.computeVertexNormals();
+    return geometry;
   }
 
   /**
@@ -791,6 +921,7 @@ export class SteelTargetFactory
     const layerOffset = layerIndex * pixelsPerLayer;
 
     this.atlasData.set(srcData, layerOffset);
+    this.atlasTexture.addLayerUpdate(layerIndex); // Upload this plate only, not all of them
     this.atlasTexture.needsUpdate = true;
   }
 
@@ -885,7 +1016,7 @@ export class SteelTargetFactory
     this.nextInstanceId = 0;
     this.chainScene = null;
     this.scene = null;
-    this.nextChainInstanceIndex = 0;
+    this.uniforms = null;
   }
 
   /**

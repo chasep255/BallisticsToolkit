@@ -26,6 +26,8 @@ export const DEFAULT_PARAMS = {
   scopeType: 'mrad',
   recoilPreset: 'Light',
   windMarker: 'socks',
+  plateReset: '20',
+  quality: 'auto',
   opticalEffects: true,
   rangeFinder: true,
   bdc: true,
@@ -56,7 +58,7 @@ export function initConfig()
   Config.SHOOTER_HEIGHT = btk.Conversions.yardsToMeters(3);
   Config.CAMERA_FOV = 35; // degrees (Three.js uses degrees)
   Config.CAMERA_NEAR_PLANE = btk.Conversions.yardsToMeters(30); // 30 yards near plane
-  Config.CAMERA_FAR_PLANE = btk.Conversions.yardsToMeters(2500); // 2500 yards
+  Config.CAMERA_FAR_PLANE = 14000; // meters, past the mountains
   Config.SCOPE_MAX_PAN_DEG = 10; // Limit scope horizontal movement to ±10°
   Config.SCOPE_MAX_PITCH_UP_DEG = 10; // Maximum look up angle (degrees)
   Config.SCOPE_MAX_PITCH_DOWN_DEG = 3; // Maximum look down angle (degrees)
@@ -68,92 +70,90 @@ export function initConfig()
     beamRadius: btk.Conversions.inchesToMeters(1.0), // 2" diameter beams
     postRadius: btk.Conversions.inchesToMeters(1.0) // 2" diameter posts
   };
-  // ===== DUST CLOUD CONFIGURATIONS =====
+  // ===== IMPACT EFFECTS =====
+  // kind picks the look (see DustCloud.js), size scales it: 1 = a rifle bullet into dry ground
   Config.GROUND_DUST_CONFIG = {
-    numParticles: 200,
     color:
     {
-      r: 139,
-      g: 115,
-      b: 85
-    }, // Brown/tan
-    initialRadius: 0.02, // 5cm
-    growthRate: 0.25, // 0.15 m/s
-    windSmoothing: 1.0, // 2.0 1/s (smooth wind response)
-    particleDiameter: 0.1 // 30cm
+      r: 168,
+      g: 146,
+      b: 112
+    }, // Dry topsoil
+    kind: 'dirt',
+    size: 1.0
   };
 
   Config.BERM_DUST_CONFIG = {
-    numParticles: 200,
     color:
     {
-      r: 139,
-      g: 115,
-      b: 85
-    }, // Brown/tan
-    initialRadius: 0.02, // 5cm
-    growthRate: 0.25, // 0.15 m/s
-    particleDiameter: 0.1 // 10cm
+      r: 182,
+      g: 156,
+      b: 118
+    }, // Pushed-up dirt
+    kind: 'dirt',
+    size: 0.75
   };
 
   Config.WOOD_DUST_CONFIG = {
-    numParticles: 50,
     color:
     {
-      r: 139,
-      g: 90,
-      b: 43
-    }, // Brown wood splinter color
-    initialRadius: 0.02, // 2cm
-    growthRate: 0.25, // 0.06 m/s
-    particleDiameter: 0.05 // 5cm
+      r: 170,
+      g: 128,
+      b: 78
+    }, // Splinters
+    kind: 'chips',
+    size: 1.0
   };
 
   Config.SIGN_BOARD_DUST_CONFIG = {
-    numParticles: 100,
     color:
     {
-      r: 192,
-      g: 192,
-      b: 192
-    }, // Silver/gray
-    initialRadius: 0.02,
-    growthRate: 1.0,
-    particleDiameter: 0.01
+      r: 205,
+      g: 205,
+      b: 205
+    }, // White paint and board
+    kind: 'chips',
+    size: 1.0
   };
 
   Config.METAL_FRAME_DUST_CONFIG = {
-    numParticles: 100,
     color:
     {
-      r: 192,
-      g: 192,
-      b: 192
-    }, // Silver/gray
-    initialRadius: 0.02,
-    growthRate: 1.0,
-    particleDiameter: 0.01
+      r: 125,
+      g: 125,
+      b: 128
+    }, // Lead smear
+    kind: 'splash',
+    size: 0.6
   };
 
   Config.METAL_DUST_CONFIG = {
-    numParticles: 150,
     color:
     {
-      r: 192,
-      g: 192,
-      b: 192
-    }, // Silver/gray
-    initialRadius: 0.02,
-    growthRate: 0.25,
-    particleDiameter: 0.01
+      r: 150,
+      g: 150,
+      b: 154
+    }, // Lead splash
+    kind: 'splash',
+    size: 1.0
+  };
+
+  Config.HIT_MIST_CONFIG = {
+    color:
+    {
+      r: 150,
+      g: 20,
+      b: 16
+    }, // Animal hit
+    kind: 'mist',
+    size: 1.0
   };
 
   // ===== LANDSCAPE CONFIGURATION =====
   Config.LANDSCAPE_CONFIG = {
-    groundWidth: btk.Conversions.yardsToMeters(70), // 70 yards
+    groundWidth: btk.Conversions.yardsToMeters(70), // 70 yards, the shooting lanes
     groundLength: btk.Conversions.yardsToMeters(1800), // 1800 yards
-    brownGroundWidth: btk.Conversions.yardsToMeters(1000), // 1000 yards
-    brownGroundLength: btk.Conversions.yardsToMeters(2500) // 2500 yards
+    maxBulletRange: btk.Conversions.yardsToMeters(2500) // 2500 yards, where bullets stop being tracked
   };
 
   // ===== PRAIRIE DOG CONFIGURATION =====
@@ -198,24 +198,12 @@ export function initConfig()
     flagBaseWidth: btk.Conversions.inchesToMeters(18), // 18 inches
     flagTipWidth: btk.Conversions.inchesToMeters(6), // 6 inches
     flagLength: btk.Conversions.yardsToMeters(2.0), // 2 yards
-    flagThickness: btk.Conversions.yardsToMeters(0.02), // 0.02 yards
-    flagSegments: 32,
     flagMinAngle: 1.0, // degrees
     flagMaxAngle: 90.0, // degrees
     // Concave response (low-end sensitive): frac = clamp(v/flatSpeed,0,1)^exp.
     // exp < 1 makes light winds move the flag most; horizontal at flatSpeed mph.
     flagAngleFlatSpeed: 20.0, // mph at which the flag reads horizontal
-    flagAngleResponseExp: 0.7, // <1 = concave
-    flagAngleInterpolationSpeed: 30.0, // deg/s
-    flagDirectionInterpolationSpeed: 1.0, // rad/s
-    flagFlapFrequencyBase: 0.5, // Hz
-    flagFlapFrequencyScale: 0.25, // Hz/mph
-    flagFlapAmplitude: btk.Conversions.yardsToMeters(0.15), // 0.15 yards
-    flagWaveLength: 1.5,
-    // Furl: roll the cloth about its length axis so it reads as a 3D form
-    // (helps judge the head/tail wind component), scaled by wind strength.
-    flagFurlBase: 0.75, // radians of steady roll root->tip (~43deg)
-    flagFurlWave: 0.55 // travelling furl flutter layered on top
+    flagAngleResponseExp: 0.7 // <1 = concave
   };
 
   // ===== WIND SOCK CONFIGURATION =====
@@ -229,24 +217,19 @@ export function initConfig()
     sockMouthRadius: btk.Conversions.yardsToMeters(0.19), // wide intake end
     sockTailRadius: btk.Conversions.yardsToMeters(0.085), // narrow trailing end
     stringLength: btk.Conversions.yardsToMeters(0.14), // pole-top swivel -> mouth
-    radialSegments: 16,
-    lengthSegments: 8,
+    radialSegments: 20,
+    lengthSegments: 16,
     sockMinAngle: 2.0, // degrees from vertical (slight droop when calm)
     sockMaxAngle: 90.0, // degrees from vertical (horizontal in strong wind)
     sockAngleFlatSpeed: 20.0, // mph at which the sock reads horizontal
-    sockAngleResponseExp: 0.7, // <1 = concave (low-end sensitive)
-    sockAngleInterpolationSpeed: 30.0, // deg/s
-    sockDirectionInterpolationSpeed: 1.0, // rad/s
-    swayFrequencyBase: 0.4, // Hz at 0 mph
-    swayFrequencyScale: 0.12, // additional Hz per mph
-    swayAmplitude: 7.0 // degrees of swing at full strength
+    sockAngleResponseExp: 0.7 // <1 = concave (low-end sensitive)
   };
 
   // ===== WIND FLAG PLACEMENTS =====
   // Individual flags placed at specific positions (all in meters)
   Config.WIND_FLAGS = [
     {
-      x: btk.Conversions.yardsToMeters(-7),
+      x: btk.Conversions.yardsToMeters(-8.7),
       z: btk.Conversions.yardsToMeters(-150),
       config:
       {}
@@ -317,25 +300,6 @@ export function initConfig()
     }
   ];
 
-  // ===== ENVIRONMENT CONFIGURATIONS =====
-  Config.MOUNTAIN_CONFIG = {
-    count: 10,
-    heightMin: btk.Conversions.yardsToMeters(25), // 25 yards
-    heightMax: btk.Conversions.yardsToMeters(75), // 75 yards
-    distanceMin: btk.Conversions.yardsToMeters(2200), // 2200 yards
-    distanceMax: btk.Conversions.yardsToMeters(2500) // 2500 yards
-  };
-
-  Config.TREE_CONFIG = {
-    sideMinDistance: btk.Conversions.yardsToMeters(60), // 60 yards
-    sideMaxDistance: btk.Conversions.yardsToMeters(110), // 110 yards
-    behindTargetWidth: btk.Conversions.yardsToMeters(200), // 200 yards
-    behindTargetMin: btk.Conversions.yardsToMeters(10), // 10 yards
-    behindTargetMax: btk.Conversions.yardsToMeters(100), // 100 yards
-    countSides: 200,
-    countBehind: 80
-  };
-
   // ===== RANGE SIGN CONFIGURATION =====
   Config.RANGE_SIGN_CONFIG = {
     postHeight: btk.Conversions.yardsToMeters(1.0), // 1 yard
@@ -355,6 +319,7 @@ export function initConfig()
     {
       x: 0,
       z: btk.Conversions.yardsToMeters(-100), // -100 yards (zero distance)
+      berm: 'fresh',
       useCustomY: true, // Use custom Y instead of ground height
       rackWidth: btk.Conversions.yardsToMeters(1.5), // 1.5 yards
       rackHeight: btk.Conversions.yardsToMeters(1), // 1 yard
@@ -394,6 +359,7 @@ export function initConfig()
     {
       x: -5,
       z: btk.Conversions.yardsToMeters(-200), // -200 yards
+      berm: 'leaning',
       rackWidth: btk.Conversions.yardsToMeters(1.5), // 1.5 yards
       rackHeight: btk.Conversions.yardsToMeters(1), // 1 yard
       targets: [
@@ -431,6 +397,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(7),
       z: btk.Conversions.yardsToMeters(-250),
+      berm: 'bay',
       rackWidth: btk.Conversions.yardsToMeters(1.5),
       rackHeight: btk.Conversions.yardsToMeters(1),
       targets: [
@@ -462,6 +429,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(-2),
       z: btk.Conversions.yardsToMeters(-300),
+      berm: 'long',
       rackWidth: btk.Conversions.yardsToMeters(1.5),
       rackHeight: btk.Conversions.yardsToMeters(1),
       targets: [
@@ -493,6 +461,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(15),
       z: btk.Conversions.yardsToMeters(-400),
+      berm: 'dumped',
       rackWidth: btk.Conversions.yardsToMeters(2),
       rackHeight: btk.Conversions.yardsToMeters(1),
       targets: [
@@ -524,6 +493,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(5), // 5 yards
       z: btk.Conversions.yardsToMeters(-500), // -500 yards
+      berm: 'twin',
       rackWidth: btk.Conversions.yardsToMeters(3),
       rackHeight: btk.Conversions.yardsToMeters(1),
       targets: [
@@ -567,6 +537,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(-5), // -5 yards
       z: btk.Conversions.yardsToMeters(-1000), // -1000 yards
+      berm: 'tall',
       rackWidth: btk.Conversions.yardsToMeters(3),
       rackHeight: btk.Conversions.yardsToMeters(1.0),
       targets: [
@@ -607,6 +578,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(-20),
       z: btk.Conversions.yardsToMeters(-600),
+      berm: 'corner',
       rackWidth: btk.Conversions.yardsToMeters(2.5),
       rackHeight: btk.Conversions.yardsToMeters(1),
       targets: [
@@ -639,6 +611,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(20),
       z: btk.Conversions.yardsToMeters(-700),
+      berm: 'long',
       rackWidth: btk.Conversions.yardsToMeters(2.5),
       rackHeight: btk.Conversions.yardsToMeters(1),
       targets: [
@@ -671,6 +644,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(-17),
       z: btk.Conversions.yardsToMeters(-750),
+      berm: 'bay',
       rackWidth: btk.Conversions.yardsToMeters(2.5),
       rackHeight: btk.Conversions.yardsToMeters(1),
       targets: [
@@ -703,6 +677,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(15),
       z: btk.Conversions.yardsToMeters(-800),
+      berm: 'twin',
       rackWidth: btk.Conversions.yardsToMeters(2.5),
       rackHeight: btk.Conversions.yardsToMeters(1),
       targets: [
@@ -735,6 +710,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(-25),
       z: btk.Conversions.yardsToMeters(-900),
+      berm: 'leaning',
       rackWidth: btk.Conversions.yardsToMeters(3),
       rackHeight: btk.Conversions.yardsToMeters(1),
       targets: [
@@ -767,6 +743,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(0),
       z: btk.Conversions.yardsToMeters(-1200),
+      berm: 'corner',
       rackWidth: btk.Conversions.yardsToMeters(3.5),
       rackHeight: btk.Conversions.yardsToMeters(1.5),
       targets: [
@@ -798,6 +775,7 @@ export function initConfig()
     {
       x: btk.Conversions.yardsToMeters(-10), // -10 yards
       z: btk.Conversions.yardsToMeters(-1760), // -1760 yards
+      berm: 'tall',
       rackWidth: btk.Conversions.yardsToMeters(3),
       rackHeight: btk.Conversions.yardsToMeters(2),
       targets: [
@@ -827,6 +805,89 @@ export function initConfig()
         thickness: btk.Conversions.inchesToMeters(0.5),
         isOval: false
       }]
+    },
+
+    // Reactive targets (see ReactiveTargets.js). reactive lengths are in meters
+    {
+      x: btk.Conversions.yardsToMeters(11.5),
+      z: btk.Conversions.yardsToMeters(-150),
+      berm: 'bay',
+      rackWidth: 1.3, // meters
+      rackHeight: 2.0,
+      targets: [],
+      reactive:
+      {
+        kind: 'star',
+        plate: btk.Conversions.inchesToMeters(8),
+        thickness: btk.Conversions.inchesToMeters(0.375),
+        reach: 0.52,
+        hubHeight: 1.25
+      }
+    },
+    {
+      x: btk.Conversions.yardsToMeters(-14),
+      z: btk.Conversions.yardsToMeters(-150),
+      berm: 'leaning',
+      rackWidth: 0.75, // meters
+      rackHeight: 1.75,
+      targets: [],
+      reactive:
+      {
+        kind: 'tree',
+        plate: btk.Conversions.inchesToMeters(6),
+        thickness: btk.Conversions.inchesToMeters(0.5),
+        reach: 0.25,
+        firstHeight: 0.55,
+        spacing: 0.20
+      }
+    },
+    {
+      x: btk.Conversions.yardsToMeters(-13),
+      z: btk.Conversions.yardsToMeters(-300),
+      berm: 'corner',
+      rackWidth: 1.9, // meters
+      rackHeight: 0.95,
+      targets: [],
+      reactive:
+      {
+        kind: 'plates',
+        plate: btk.Conversions.inchesToMeters(8),
+        thickness: btk.Conversions.inchesToMeters(0.5),
+        railHeight: 0.62
+      }
+    },
+    {
+      x: btk.Conversions.yardsToMeters(-26),
+      z: btk.Conversions.yardsToMeters(-400),
+      berm: 'tall',
+      rackWidth: 0.6, // meters
+      rackHeight: 1.7,
+      targets: [],
+      reactive:
+      {
+        kind: 'spinner',
+        plate: btk.Conversions.inchesToMeters(10),
+        smallPlate: btk.Conversions.inchesToMeters(6),
+        thickness: btk.Conversions.inchesToMeters(0.5),
+        reach: 0.38,
+        hubHeight: 1.15
+      }
+    },
+    {
+      x: btk.Conversions.yardsToMeters(18.5),
+      z: btk.Conversions.yardsToMeters(-500),
+      berm: 'dumped',
+      rackWidth: 1.9, // meters
+      rackHeight: 2.6,
+      targets: [],
+      reactive:
+      {
+        kind: 'star',
+        plate: btk.Conversions.inchesToMeters(12),
+        thickness: btk.Conversions.inchesToMeters(0.375),
+        reach: 0.75,
+        hubHeight: 1.65
+      }
     }
   ];
 }

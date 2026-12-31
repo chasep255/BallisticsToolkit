@@ -66,12 +66,14 @@ Client-side web-based ballistics calculator and simulation suite for long-range 
 - **Interactive Steel Range** - Shooting simulator with reactive steel targets and full ballistics. Multiple target racks from 100 to 1760 yards (1 mile) with plates from ~2″ chips to large 6‑ft gongs.
 - **Hunting Mode** - Enable boars and prairie dogs via separate checkboxes. Prairie dogs scattered 100-1000 yards, pop up/down randomly. Boars spawn 150-1200 yards, walk randomly.
 - **Physics-Based Ballistics** - Modified point-mass trajectory simulation with G1/G7 drag models, wind presets, and Litz-based spin drift + crosswind jump. Muzzle velocity variation (MV σ) and rifle accuracy (MOA) model shot-to-shot spreads.
-- **Target Physics** - Steel targets hang from virtual chains with momentum transfer, damping, and rotation. Center hits drive linear swing; edge hits kick targets into rotation. Impacts leave visible mark splatter and spawn metal dust.
+- **Reactive Targets** - Texas stars whose plates drop off and leave the wheel spinning out of balance, a dueling tree, a falling plate rack, and a spinner. Fallen plates come back after a set number of seconds.
+- **Target Physics** - Steel targets hang from virtual chains with momentum transfer, damping, and rotation. Center hits drive linear swing; edge hits kick targets into rotation, and the two chains wind round each other instead of passing through. Impacts leave visible mark splatter and spawn metal dust.
 - **Impact Detection** - Spatial binning system for efficient collision detection. Accurate hit/miss detection with visual feedback (HUD shows impact status).
-- **Wind & Environment** - 3D landscape with selectable wind markers (wind socks or flags) along the range driven by the same curl‑noise wind field used for the f-class sim. Brown ground dust when you miss; silver‑gray metallic dust when you hit steel.
-- **Scope & HUD** - Dual scopes (rifle + spotting) with pointer lock: click either scope to enter, `Tab` to switch between scopes, move mouse to pan, wheel or `+`/`-` to zoom (rifle: 4×–40×, spotting: 4×–80×), click to fire (rifle scope only), `Esc` to exit. Active scope shows a dull red border. MRAD or MOA scope type selection with matching reticle ticks and dial units. HUD shows current dial settings.
-- **Mirage/Optical Effects** - Optional heat mirage simulation that moves with the wind, letting you read wind speed and direction through the shimmer. Includes depth-of-field blur based on focus distance. Refocus active scope with `F` key or right-click (desktop) or long-press (mobile).
-- **Audio Feedback** - Shot sounds play immediately; impact sounds (ping) play with distance-based delay and volume attenuation.
+- **Wind & Environment** - Hilly 3D range with varied berms, and grass and trees that bend in the wind. Selectable wind markers (cloth-simulated wind socks or flags) along the range driven by the same curl‑noise wind field used for the f-class sim. Brown ground dust when you miss; silver‑gray metallic dust when you hit steel.
+- **Scope & HUD** - One large rifle scope with pointer lock: click it to enter, move mouse to aim, wheel or `+`/`-` to zoom (4×–40×), click to fire, `Esc` to exit. A red ring lights around the eyepiece while aiming. The page rearranges for phones held upright. MRAD or MOA scope type selection with matching reticle ticks and dial units. A readout card shows the dial settings and hits, next to an on-screen turret dial.
+- **Mirage/Optical Effects** - Optional heat mirage simulation that moves with the wind, letting you read wind speed and direction through the shimmer. A visible bullet trace shows the flight path. Includes depth-of-field blur based on focus distance. Refocus with `F` key or right-click (desktop) or long-press (mobile).
+- **Graphics Levels** - Auto, High, Medium, or Low. Auto steps down by itself on slower machines; ballistics never change.
+- **Audio Feedback** - Shot sounds play immediately; the bullet's sonic crack rolls away downrange, and hits on steel or dirt arrive late, quieter, and duller with distance. Bigger plates sound deeper and longer.
 
 ### 🖨️ Target Generator
 - **Competition Presets** - 17 standard competition target configurations (SR, MR, LR, F-Class, and IBS Benchrest) with correct ring diameters, plus a fictional 1-mile F-Class target
@@ -151,10 +153,11 @@ Visit the [Steel Target Simulator](https://www.ballisticstoolkit.com/steel-sim/s
 
 1. **Bullet Setup** - BC, muzzle velocity, diameter, weight, twist rate, MV variation, rifle accuracy
 2. **Environment** - Wind preset selection, optional mirage effects
-3. **Controls** - Click scope to enter, mouse to aim, click to fire, Tab to switch scopes, Esc to exit
-4. **Targets** - Steel plates from 100 to 1760 yards with reactive physics and impact feedback
+3. **Controls** - Click scope to enter, mouse to aim, click to fire, Esc to exit
+4. **Targets** - Steel plates from 100 to 1760 yards, including Texas stars and other reactive targets
+5. **Graphics** - Leave on Auto, or pick High, Medium, or Low
 
-Shoot reactive steel targets with physics-based ballistics, dust effects, and audio feedback. Optional hunting mode adds prairie dogs and boars.
+Shoot reactive steel targets with physics-based ballistics, bullet marks that stay on plates, dirt, frames, and signs, dust effects, and audio feedback. Optional hunting mode adds prairie dogs and boars.
 
 ### 🖨️ Target Generator
 Visit the [Target Generator](https://www.ballisticstoolkit.com/target-gen/target-gen.html) to create printable targets:

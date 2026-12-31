@@ -3,14 +3,19 @@
  * Uses incremental timeStep-based simulation for collision detection with moving targets
  */
 
-import * as THREE from 'three';
 import
 {
   Config
 }
 from './config.js';
+import
+{
+  Trace
+}
+from './Trace.js';
 
-const LOG_PREFIX = '[Shot]';
+// Spacing of the points that make up a bullet's trace
+const TRACE_STEP_S = 0.008;
 
 export class Shot
 {
@@ -38,12 +43,9 @@ export class Shot
     this.lastCheckedCollisionTime = 0.0; // Track last collision check time
     this.createdAtMs = performance.now(); // Wall-clock time at shot creation (for purge timeout)
 
-    // Bullet animation state
-    this.bulletGlowSprite = null;
-    this.bulletGlowScale = 1.0; // Store scale for cleanup
-
-    // Rendering config
-    this.shadowsEnabled = config.shadowsEnabled ?? true;
+    // Where along the flight the trace has been drawn to, and where the flight ended (seconds)
+    this.traceTime = 0;
+    this.endTime = Infinity;
 
     // Initialize
     this.initialize();
@@ -81,9 +83,6 @@ export class Shot
 
     // Dispose initial bullet - simulator has copied the data
     initialBullet.delete();
-
-    // Initialize rendering
-    this.createBulletMesh();
   }
 
   /**
@@ -97,7 +96,7 @@ export class Shot
     // Simulate forward by dt with wind generator
     // Parameters: max_distance (m), timestep (s), max_time (s), wind_generator
     this.ballisticSimulator.simulateWithWind(
-      Config.LANDSCAPE_CONFIG.brownGroundLength,
+      Config.LANDSCAPE_CONFIG.maxBulletRange,
       Config.BULLET_SUBSTEP_S,
       dt,
       this.windGenerator
@@ -116,56 +115,26 @@ export class Shot
   }
 
   /**
-   * Update visual animation to match current bullet state
+   * Lay down the trace for the part of the flight since last time
    */
-  updateAnimation()
+  updateTrace()
   {
-    if (!this.bulletGlowSprite) return;
-
-    const currentBullet = this.ballisticSimulator.getCurrentBullet();
-    const posBtk = currentBullet.getPosition();
-
-    // BTK and the steel-sim Three.js scene both use SI units (meters), so the
-    // bullet position is used directly with no unit conversion. (Mismatched
-    // conversion here previously stretched the rendered trajectory by ~9%,
-    // making bullets visually fly above their actual impact point.)
-    this.bulletGlowSprite.position.set(posBtk.x, posBtk.y, posBtk.z);
-
-    posBtk.delete();
-    currentBullet.delete();
-  }
-
-
-  /**
-   * Create bullet glow sprite (pressure wave) using pooled sprite
-   */
-  createBulletMesh()
-  {
-    // Get pooled glow sprite from factory
-    this.bulletGlowSprite = BulletGlowPool.acquire();
-    if (!this.bulletGlowSprite)
+    const trajectory = this.getTrajectory();
+    if (!trajectory) return;
+    const now = trajectory.getTotalTime();
+    const end = Math.min(now, this.endTime);
+    while (this.traceTime < end)
     {
-      console.warn('[Shot] No bullet glow sprite available in pool');
-      return;
+      this.traceTime = Math.min(end, this.traceTime + TRACE_STEP_S);
+      const point = trajectory.atTime(this.traceTime);
+      if (!point) break;
+      const state = point.getState();
+      const position = state.getPosition();
+      Trace.add(this, position.x, position.y, position.z, this.windGenerator, now - this.traceTime);
+      position.delete();
+      state.delete();
+      point.delete();
     }
-
-    // Scale sprite to match bullet diameter (visually tuned with metersToYards
-    // factor; the scene is in meters so this is just a tuning multiplier).
-    const glowSize = this.btk.Conversions.metersToYards(this.bulletParams.diameter) * 15.0;
-    const baseSize = BulletGlowPool.BASE_SIZE_YARDS;
-    const scale = glowSize / baseSize;
-    this.bulletGlowSprite.scale.set(scale, scale, 1);
-
-    // Set initial position - BTK position is in meters, scene is in meters
-    this.bulletGlowSprite.position.set(
-      this.initialPosition.x,
-      this.initialPosition.y,
-      this.initialPosition.z
-    );
-    this.bulletGlowSprite.visible = true;
-
-    // Store scale for cleanup
-    this.bulletGlowScale = scale;
   }
 
   /**
@@ -178,10 +147,12 @@ export class Shot
 
   /**
    * Mark shot as dead (hit something)
+   * @param {number} time - Time of flight at the impact, seconds
    */
-  markDead()
+  markDead(time = Infinity)
   {
     this.alive = false;
+    this.endTime = time;
   }
 
   /**
@@ -191,19 +162,6 @@ export class Shot
   {
     if (!this.ballisticSimulator) return null;
     return this.ballisticSimulator.getCurrentBullet();
-  }
-
-  /**
-   * Get current bullet position (Three.js coordinates in yards)
-   */
-  getCurrentPosition()
-  {
-    if (!this.bulletGlowSprite) return null;
-    return {
-      x: this.bulletGlowSprite.position.x,
-      y: this.bulletGlowSprite.position.y,
-      z: this.bulletGlowSprite.position.z
-    };
   }
 
   /**
@@ -245,16 +203,6 @@ export class Shot
   {
     // Mark as dead
     this.alive = false;
-
-    // Return glow sprite to pool
-    if (this.bulletGlowSprite)
-    {
-      // Reset scale and hide
-      this.bulletGlowSprite.scale.set(BulletGlowPool.BASE_SIZE_YARDS, BulletGlowPool.BASE_SIZE_YARDS, 1);
-      this.bulletGlowSprite.visible = false;
-      BulletGlowPool.release(this.bulletGlowSprite);
-      this.bulletGlowSprite = null;
-    }
 
     // Dispose BTK objects
     // Note: Trajectory is owned by ballisticSimulator, don't delete it separately
@@ -333,13 +281,13 @@ export class ShotFactory
   }
 
   /**
-   * Update visual animations for all shots
+   * Extend every bullet's trace (call before cleanupDeadShots so the last stretch shows)
    */
-  static updateAnimations()
+  static updateTraces()
   {
     for (const shot of ShotFactory.shots)
     {
-      shot.updateAnimation();
+      shot.updateTrace();
     }
   }
 
@@ -362,147 +310,5 @@ export class ShotFactory
       shot.dispose();
     }
     ShotFactory.shots = [];
-  }
-}
-
-// ===== BULLET GLOW POOL =====
-
-/**
- * Object pool for bullet glow sprites (pressure wave effect) to avoid allocation overhead
- * Similar to DustCloudFactory pooling pattern
- */
-export class BulletGlowPool
-{
-  static POOL_SIZE = 32;
-  static BASE_SIZE_YARDS = 1.0; // Base size for pooled glow sprites (Three.js sprite default is 1x1)
-
-  static pool = [];
-  static scene = null;
-  static glowTexture = null;
-
-  /**
-   * Create bullet glow texture (pressure wave effect)
-   */
-  static createGlowTexture()
-  {
-    if (BulletGlowPool.glowTexture) return BulletGlowPool.glowTexture;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = 64;
-    canvas.height = 64;
-    const ctx = canvas.getContext('2d');
-
-    const centerX = canvas.width / 2;
-    const centerY = canvas.height / 2;
-    const maxRadius = Math.min(centerX, centerY);
-
-    // Create radial gradient for pressure wave (white center, blue fade)
-    const gradient = ctx.createRadialGradient(centerX, centerY, 0, centerX, centerY, maxRadius);
-    gradient.addColorStop(0, 'rgba(255, 255, 255, 0.8)');
-    gradient.addColorStop(0.3, 'rgba(200, 200, 255, 0.4)');
-    gradient.addColorStop(0.6, 'rgba(150, 150, 255, 0.2)');
-    gradient.addColorStop(1, 'rgba(100, 100, 255, 0)');
-
-    ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    BulletGlowPool.glowTexture = new THREE.CanvasTexture(canvas);
-    return BulletGlowPool.glowTexture;
-  }
-
-  /**
-   * Initialize the bullet glow sprite pool
-   * @param {THREE.Scene} scene - Three.js scene to add sprites to
-   */
-  static initialize(scene)
-  {
-    BulletGlowPool.scene = scene;
-
-    // Create shared glow texture
-    const glowTexture = BulletGlowPool.createGlowTexture();
-
-    // Create shared material
-    const glowMaterial = new THREE.SpriteMaterial(
-    {
-      map: glowTexture,
-      transparent: true,
-      blending: THREE.NormalBlending,
-      depthWrite: false
-    });
-
-    // Pre-create all glow sprites
-    for (let i = 0; i < BulletGlowPool.POOL_SIZE; i++)
-    {
-      const glowSprite = new THREE.Sprite(glowMaterial);
-      glowSprite.scale.set(BulletGlowPool.BASE_SIZE_YARDS, BulletGlowPool.BASE_SIZE_YARDS, 1);
-      glowSprite.visible = false;
-      glowSprite.raycast = () =>
-      {}; // Disable raycaster interaction
-
-      scene.add(glowSprite);
-      BulletGlowPool.pool.push(glowSprite);
-    }
-
-    console.log(`[BulletGlowPool] Initialized ${BulletGlowPool.POOL_SIZE} glow sprites`);
-  }
-
-  /**
-   * Acquire a glow sprite from the pool
-   * @returns {THREE.Sprite|null} Available glow sprite or null if pool exhausted
-   */
-  static acquire()
-  {
-    // Find first invisible (available) sprite
-    for (const sprite of BulletGlowPool.pool)
-    {
-      if (!sprite.visible)
-      {
-        return sprite;
-      }
-    }
-
-    // Pool exhausted - log warning
-    console.warn(`[BulletGlowPool] Pool exhausted (${BulletGlowPool.POOL_SIZE} bullets active)`);
-    return null;
-  }
-
-  /**
-   * Release a glow sprite back to the pool
-   * @param {THREE.Sprite} sprite - Glow sprite to release
-   */
-  static release(sprite)
-  {
-    if (!sprite) return;
-
-    // Sprite should already be invisible and scale reset by caller
-    // Just verify it's in our pool and ensure it's reset
-    if (BulletGlowPool.pool.includes(sprite))
-    {
-      sprite.visible = false;
-      sprite.scale.set(BulletGlowPool.BASE_SIZE_YARDS, BulletGlowPool.BASE_SIZE_YARDS, 1);
-    }
-  }
-
-  /**
-   * Fully dispose of all sprites and clear the pool
-   * Must be called on scene destruction to allow re-initialization
-   */
-  static dispose()
-  {
-    for (const sprite of BulletGlowPool.pool)
-    {
-      if (BulletGlowPool.scene)
-      {
-        BulletGlowPool.scene.remove(sprite);
-      }
-      sprite.material?.dispose();
-    }
-    if (BulletGlowPool.glowTexture)
-    {
-      BulletGlowPool.glowTexture.dispose();
-      BulletGlowPool.glowTexture = null;
-    }
-    BulletGlowPool.pool = [];
-    BulletGlowPool.scene = null;
   }
 }

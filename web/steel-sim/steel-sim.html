@@ -140,11 +140,24 @@
         </select>
       </div>
       <div class="param-item">
+        <label for="plateReset" title="Seconds until a plate shot off the Texas star or knocked down on the plate rack is back">Plate Reset (s)</label>
+        <input type="number" id="plateReset" value="20" step="1" min="1" max="600" title="Seconds until a plate shot off the Texas star or knocked down on the plate rack is back">
+      </div>
+      <div class="param-item">
+        <label for="quality" title="How much work the graphics do. Auto starts from your hardware and steps down if the frame rate drops. Ballistics are the same at every level.">Graphics</label>
+        <select id="quality" title="How much work the graphics do. Auto starts from your hardware and steps down if the frame rate drops. Ballistics are the same at every level.">
+          <option value="auto" selected>Auto</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+        </select>
+      </div>
+      <div class="param-item">
         <label for="opticalEffects" title="Enable heat mirage and depth-of-field effects in scopes">Mirage/Optical Effects</label>
         <input type="checkbox" id="opticalEffects" checked>
       </div>
       <div class="param-item">
-        <label for="rangeFinder" title="Display focal distance in yards on both spotting and rifle scopes">Range Finder</label>
+        <label for="rangeFinder" title="Display focal distance in yards in the scope">Range Finder</label>
         <input type="checkbox" id="rangeFinder" checked>
       </div>
       <div class="param-item">
@@ -180,18 +193,28 @@
     
     <!-- Canvas Container -->
     <div class="canvas-container">
-      <canvas id="steelCanvas"></canvas>
+      <div class="canvas-holder">
+        <canvas id="steelCanvas"></canvas>
+        <div id="loadingPanel" class="loading-panel done">
+          <div class="loading-box">
+            <div class="loading-line"><span id="loadingText" role="status">Loading</span><span id="loadingPercent">0%</span></div>
+            <div id="loadingTrack" class="loading-track" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="loadingFill" class="loading-fill"></div>
+            </div>
+          </div>
+        </div>
+      </div>
       
       <!-- Quick Key Guide -->
       <div class="quick-keys">
         <div class="quick-keys-section">
-          <strong>Desktop - Scope:</strong> <kbd>Click</kbd> scope to enter • <kbd>Tab</kbd> switch scopes • <kbd>Mouse Wheel</kbd> or <kbd>+</kbd>/<kbd>-</kbd> zoom • <kbd>Click</kbd> to fire • <kbd>Esc</kbd> exit
+          <strong>Desktop - Scope:</strong> <kbd>Click</kbd> scope to enter • <kbd>Mouse Wheel</kbd> or <kbd>+</kbd>/<kbd>-</kbd> zoom • <kbd>Click</kbd> to fire • <kbd>Esc</kbd> exit
         </div>
         <div class="quick-keys-section">
-          <strong>Desktop - Dial/Focus:</strong> <kbd>Arrow Keys</kbd> dial • <kbd>F</kbd> or <kbd>Right-click</kbd> to focus active scope (range shown in bottom-right)
+          <strong>Desktop - Dial/Focus:</strong> <kbd>Arrow Keys</kbd> dial • <kbd>F</kbd> or <kbd>Right-click</kbd> to focus (range shown in bottom-right)
         </div>
         <div class="quick-keys-section">
-          <strong>Mobile:</strong> Drag to pan • Pinch to zoom • Tap to fire • Long-press inside scope to refocus where you press (when Mirage is enabled) • Dial buttons next to HUD (hold to fast-dial)
+          <strong>Mobile:</strong> Drag to pan • Pinch to zoom • Tap to fire • Long-press inside scope to refocus where you press (when Mirage is enabled) • Dial below or beside the scope (hold to fast-dial)
         </div>
         <div class="quick-keys-disclaimer">
           Entertainment / educational simulation. Ballistics, wind, optics, and target behavior are simplified and may differ from real-world shooting. Do not use this to generate real-world firing solutions.
@@ -220,7 +243,7 @@
         <!-- Overview -->
         <div class="help-section">
           <h3>Overview</h3>
-          <p>Steel Target Simulator is an interactive steel range with ballistics simulation and steel target physics. Shoot at reactive steel racks from 100 to 1760 yards (1 mile) with modified point-mass trajectory simulation, wind presets, spin effects, and simulation-oriented target responses. Features dual scopes (rifle + spotting), MRAD/MOA dial adjustments, optional heat mirage effects, wind markers (wind socks or flags), dust/metal effects, and a HUD.</p>
+          <p>Steel Target Simulator is an interactive steel range with ballistics simulation and steel target physics. Shoot at reactive steel racks from 100 to 1760 yards (1 mile) with modified point-mass trajectory simulation, wind presets, spin effects, and simulation-oriented target responses. Features a 4×–40× rifle scope, MRAD/MOA dial adjustments, a visible bullet trace, optional heat mirage, wind markers (wind socks or flags), grass and trees that move with the same wind as the bullet, and a HUD. Among the hanging racks are spinning and falling reactive targets.</p>
         </div>
         
         <!-- Quick Start -->
@@ -228,11 +251,10 @@
           <h3>Quick Start</h3>
           <div class="param-help">
             1. Click <strong>Start</strong> to begin<br>
-            2. Click inside either <strong>scope</strong> (rifle scope on the right, spotting scope bottom-left) to enter aiming mode<br>
-            3. <strong>Move mouse</strong> to aim, <strong>click</strong> to fire (rifle scope only)<br>
-            4. Use <strong>Tab</strong> to switch between rifle and spotting scopes<br>
-            5. Use <strong>arrow keys</strong> to adjust elevation/windage dials<br>
-            6. Press <strong>Esc</strong> to exit scope mode
+            2. Click inside the <strong>scope</strong> to enter aiming mode<br>
+            3. <strong>Move mouse</strong> to aim, <strong>click</strong> to fire<br>
+            4. Use <strong>arrow keys</strong> to adjust elevation/windage dials<br>
+            5. Press <strong>Esc</strong> to exit scope mode
           </div>
         </div>
 
@@ -241,33 +263,31 @@
           <h3>Controls</h3>
           <div class="param-help">
             <strong>Desktop - Scope Controls:</strong><br>
-            - <kbd>Click</kbd> inside either scope (rifle scope on the right, spotting scope bottom-left) to enter scope mode<br>
-            - The active scope shows a dull red border to indicate which one you're controlling<br>
-            - <kbd>Tab</kbd> Switch between rifle and spotting scopes (only when in scope mode)<br>
-            - Move mouse to pan/aim the active scope<br>
-            - <kbd>Mouse Wheel</kbd> or <kbd>+</kbd>/<kbd>-</kbd> Zoom in/out the active scope (rifle: 4×–40×, spotting: 4×–80×)<br>
-            - <kbd>Click</kbd> to fire (rifle scope only - spotting scope is for observation only)<br>
+            - <kbd>Click</kbd> inside the scope to enter scope mode<br>
+            - A red ring lights around the eyepiece while you are aiming<br>
+            - Move mouse to aim<br>
+            - <kbd>Mouse Wheel</kbd> or <kbd>+</kbd>/<kbd>-</kbd> Zoom in/out (4×–40×)<br>
+            - <kbd>Click</kbd> to fire<br>
             - <kbd>Esc</kbd> to exit scope mode (releases pointer lock)<br>
             - FFP reticle scales with zoom (maintains angular subtensions)<br><br>
 
             <strong>Desktop - Dial Controls:</strong><br>
             - <kbd>ArrowUp</kbd>/<kbd>ArrowDown</kbd> dial elevation (0.1 MRAD or 0.25 MOA; hold <kbd>Shift</kbd> for 1.0 MRAD / 1.0 MOA)<br>
             - <kbd>ArrowLeft</kbd>/<kbd>ArrowRight</kbd> dial windage (0.1 MRAD or 0.25 MOA; hold <kbd>Shift</kbd> for 1.0 MRAD / 1.0 MOA)<br>
-            - <kbd>R</kbd> reset both rifle dials to zero (while aiming in either scope)<br>
-            - On-screen dial buttons (U/D/L/R/⟲) next to HUD work anytime<br><br>
+            - <kbd>R</kbd> reset both dials to zero (while aiming)<br>
+            - The on-screen dial (U/D/L/R, and ⟲ in the middle to reset) works anytime; hold a side to keep turning<br><br>
 
             <strong>Desktop - Focus/Range Finder:</strong><br>
-            - <kbd>F</kbd> or <kbd>Right-click</kbd> refocus the active scope at center crosshair distance<br>
+            - <kbd>F</kbd> or <kbd>Right-click</kbd> refocus at center crosshair distance<br>
             - Sets the focal distance for mirage and depth-of-field blur effects (when optical effects enabled)<br>
-            - Focal distance is displayed in the bottom-right corner of each scope as a red digital readout (yards) when Range Finder is enabled<br>
-            - The active scope is indicated by the dull red border<br><br>
+            - Focal distance is displayed in the bottom-right corner of the scope as a red digital readout (yards) when Range Finder is enabled<br><br>
 
             <strong>Mobile/Touch:</strong><br>
             - <strong>Single-finger drag:</strong> Pan the scope view<br>
-            - <strong>Pinch:</strong> Zoom in/out (rifle: 4×–40×, spotting: 4×–80×)<br>
-            - <strong>Tap:</strong> Fire a shot (rifle scope, quick tap &lt; 200ms)<br>
+            - <strong>Pinch:</strong> Zoom in/out (4×–40×)<br>
+            - <strong>Tap:</strong> Fire a shot (quick tap &lt; 200ms)<br>
             - <strong>Long press (≈ 450ms):</strong> Refocus at press point (requires Mirage enabled)<br>
-            - <strong>Dial buttons (U/D/L/R/⟲):</strong> Tap or hold for fast-dial<br><br>
+            - <strong>Dial (U/D/L/R/⟲):</strong> Tap or hold for fast-dial<br><br>
 
             <strong>Fullscreen:</strong><br>
             - Use the Fullscreen button for immersive play<br>
@@ -283,12 +303,28 @@
             <strong>Target Racks:</strong><br>
             Multiple target racks positioned from 100 to 1760 yards (1 mile) with various target sizes and configurations. Targets include both rectangular and oval shapes with sizes ranging from ~2" chips up to large ~6‑ft gongs, roughly spanning 0.5–2+ MOA depending on distance and rack configuration.<br><br>
             
+            <strong>Reactive Targets:</strong><br>
+            - <strong>Texas Star</strong> (150 and 500 yd): five plates on a free wheel. A plate you hit drops off, which leaves the wheel out of balance and swinging<br>
+            - <strong>Dueling Tree</strong> (150 yd): six paddles that swing round the post to the other side when hit<br>
+            - <strong>Plate Rack</strong> (300 yd): six plates on a bottom hinge that fall flat<br>
+            - <strong>Spinner</strong> (400 yd): a big plate below and a small one above on one pivot. One hit only rocks it; time several to send it over the top<br>
+            - Plates that drop or fall come back after the <strong>Plate Reset</strong> time (20 seconds by default)<br><br>
             <strong>Target Physics:</strong><br>
-            - Each target hangs from two chains (damped springs: 10,000 N/m, 200 N·s/m damping)<br>
+            - Hanging targets swing from two chains (damped springs: 10,000 N/m, 200 N·s/m damping)<br>
+            - Chains cannot pass through each other: a spinning plate winds them up, and they unwind again<br>
             - Bullet impacts transfer momentum to targets<br>
             - Center hits cause mostly linear motion; edge hits create rotation<br>
             - Smaller targets respond more dramatically than larger ones<br><br>
-
+            <strong>Terrain:</strong><br>
+            - The range is hilly, so targets sit above or below you. The ground and the berms stop bullets<br>
+            - Bullets leave marks: bare metal on plates, craters in the berms, and holes in the signs. Read them to correct your next shot. They clear when you restart, and a reactive plate gets fresh paint when it resets<br><br>
+            <strong>Bullet Trace:</strong><br>
+            - The wake behind the bullet shows as a brief ripple in the air. It drifts with the same wind that pushes the bullet, so watch which way it bends<br>
+            - Every bullet in the air has its own trace, up to the latest 8<br><br>
+            <strong>Sound:</strong><br>
+            - Hits arrive at the speed of sound, quieter and duller with distance. Bigger plates sound deeper and longer<br>
+            - A soft thud instead of a clank means dirt. It is too quiet to hear far away<br>
+            - The roll after the shot is the bullet's sonic crack coming back off the ground and hills. It dies away once the bullet stops, or drops below the speed of sound<br><br>
             <strong>Hunting Mode:</strong><br>
             - Enable via the "Hogs" and "Prairie Dogs" checkboxes in settings<br>
             - Press <strong>Restart</strong> for the change to take effect<br><br>
@@ -321,13 +357,16 @@
             - <strong>Zero Distance:</strong> Distance at which rifle is zeroed (yards)<br>
             - <strong>Scope Height:</strong> Height of scope above bore (inches)<br>
             - <strong>Wind Preset:</strong> Selects the downrange wind conditions (overall strength plus gust and turbulence character) driving the field that affects trajectory and mirage<br>
-            - <strong>Wind Markers:</strong> Show wind downrange as Flags or Wind Socks<br>
+            - <strong>Wind Markers:</strong> Show wind downrange as Flags or Wind Socks. Both hang limp when calm, lift higher as the wind builds, and stand straight out at about 20 mph. They ripple faster in stronger wind<br>
+            - <strong>Plate Reset:</strong> Seconds until a plate shot off a Texas star, or knocked down on the plate rack, is back (1 to 600)<br>
             - <strong>Reset to Defaults:</strong> Restore every setting above to its default value<br><br>
 
             <strong>Scope Type (MRAD/MOA):</strong><br>
             - Select in the settings bar to change reticle tick spacing and dial units<br>
             - MRAD mode: 0.5 MRAD minor ticks, 1.0 MRAD major ticks, 0.1 MRAD clicks<br>
             - MOA mode: 2.0 MOA minor ticks, 4.0 MOA major ticks, 0.25 MOA clicks<br>
+            - The reticle has a floating center dot, numbered marks on every other major tick, and a wind tree below center for holding elevation and wind together<br>
+            - Marks keep their true spacing at every zoom; the finest ones fade out at low power, where they would blur together<br>
             - HUD displays dial values in the selected units<br><br>
 
             <strong>Recoil Effect:</strong><br>
@@ -340,20 +379,25 @@
             - Heavy: Strong kick, larger settle offset<br>
             - Recoil affects subsequent shots until you manually correct your aim<br><br>
 
+            <strong>Graphics:</strong><br>
+            - <strong>Auto</strong> (default) picks a level from your graphics hardware and steps down by itself if the frame rate stays below about 42 per second. On very slow machines it can go below Low, to a softer picture<br>
+            - <strong>High / Medium / Low</strong> fix the level. Lower levels thin out the grass, simplify the trees, sky and blur, and render at a lower resolution. Low also turns off target shadows<br>
+            - Changes apply at once. Ballistics, wind and target behavior are the same at every level<br><br>
             <strong>Mirage/Optical Effects:</strong><br>
             - Toggle via the checkbox in the settings bar<br>
             - Simulates heat mirage/shimmer visible through the scope (visual effect)<br>
             - Mirage moves with the wind; watch it to read wind direction and speed<br>
-            - Higher magnification = stronger mirage (just like a real scope)<br>
-            - Farther distances = stronger mirage (more air to look through)<br>
+            - Zoom in to see it: there is none below about 8x, and it reaches full strength by about 24x<br>
+            - Farther distances = stronger mirage (more air to look through), and most of all where the line of sight skims the ground<br>
             - Very strong wind reduces mirage visibility (turbulence breaks up pattern)<br>
+            - Focus short of the target to bring up the mirage in the air between<br>
             - Also includes depth-of-field blur based on focus distance<br>
             - Focus distance is set using <kbd>F</kbd> or <kbd>Right-click</kbd> (displayed when Range Finder is enabled)<br>
             - Increases GPU load; turn off on low-power devices<br><br>
 
             <strong>Range Finder:</strong><br>
             - Toggle via the checkbox in the settings bar (enabled by default)<br>
-            - Displays red digital readout in bottom-right corner of both scopes showing focal distance in yards<br>
+            - Displays red digital readout in bottom-right corner of the scope showing focal distance in yards<br>
             - Updates when you focus using <kbd>F</kbd> or <kbd>Right-click</kbd><br>
             - Helps judge distance to targets and understand mirage/depth-of-field effects<br>
             - Disable to reduce visual clutter if desired<br><br>
@@ -361,7 +405,6 @@
             <strong>BDC (Bullet Drop Compensator):</strong><br>
             - Toggle via the checkbox in the settings bar (enabled by default)<br>
             - Shows red circle on vertical crosshair indicating predicted bullet impact point<br>
-            - Only visible in rifle scope (not spotting scope)<br>
             - Uses ballistics table to calculate drop at current focal distance<br>
             - Like a real scope with a dope card, the BDC is an estimate; small errors are expected<br>
             - Disable for a more traditional shooting experience<br><br>
@@ -410,27 +453,26 @@
             - Targets use momentum transfer with linear and angular damping<br><br>
 
             <strong>Rendering:</strong><br>
-            - 3-pass composition: background scene → scope with zoom → reticle overlay<br>
-            - Three.js WebGL with 4× MSAA anti-aliasing<br>
-            - Vertex positions computed in C++ and transferred via typed memory views<br><br>
-
+            - Each scope is its own 3D view, then an optics pass (trace, mirage, focus blur), then the reticle on top<br>
+            - Three.js WebGL with high dynamic range color and MSAA (4× on High and Medium, 2× on Low)<br>
+            - Each target frame has its own shadow map, redrawn only while something on it moves<br>
+            - Grass, trees and wind markers bend with the same wind field the bullet flies through<br><br>
             <strong>Impact Detection:</strong><br>
             - Spatial binning system (10m bins) for efficient collision detection<br>
             - Raycasting from trajectory segments detects target intersections<br><br>
 
             <strong>Mirage Model:</strong><br>
-            - 3D simplex noise sampled on a sphere around the shooter in angular coordinates<br>
-            - Noise advected horizontally by crosswind at focal distance, with upward drift for rising heat<br>
-            - Multi-octave noise (fast + slow) creates fine shimmer and larger wave structures<br>
-            - Causes both image distortion (UV displacement) and brightness shading<br>
-            - Attenuation factors: distance to focal plane, magnification, focal distance, wind speed<br>
-            - Wind sampled at 7 points spanning 50%–110% of focal distance and averaged<br><br>
-
+            - The line of sight is split into 4 to 8 slabs of air (by graphics level), each moving with the wind sampled at its own distance plus a steady rise of warm air<br>
+            - The shimmer drifts slower than real air, which passes too fast for a screen to show. Twice the wind still runs twice as fast<br>
+            - Anything well short of the focus distance holds still<br>
+            - Strength follows a daytime turbulence profile, falling off with height above the ground to the power 4/3<br>
+            - Air close to the shooter bends the image more than the same air close to the target<br>
+            - Each slab is blurred by how far it is from the focus distance, so refocusing changes which air you see<br>
+            - Strong wind mixes the hot layer and weakens the mirage<br><br>
             <strong>Depth-of-Field Model:</strong><br>
-            - Angular defocus model: blur angle = k · (objective diameter / df) · |(d - df) / d|<br>
+            - Angular defocus model: blur angle = k · objective diameter · |1/d - 1/df|<br>
             - Lens: fixed 56mm objective, focus distance df, tuning constant k, blur capped at about 1 mrad<br>
-            - Separable Gaussian blur (horizontal + vertical passes) for O(2n) performance<br>
-            - Depth texture from scene render, decoded using THREE.js perspective depth<br>
+            - Disc blur in a single pass (8 to 16 samples, by graphics level)<br>
             - Default focus: 100 yards; the same angular blur covers more pixels at higher zoom<br>
             - Resolution-independent calculations for consistent appearance
           </div>
@@ -442,7 +484,7 @@
           <div class="param-help">
             <strong>Entertainment/Educational Simulation:</strong> This is a shooting simulation game. While it uses physics-based ballistic calculations, it is designed for entertainment and learning, not for generating real-world firing data.<br><br>
             <strong>Ballistics Model:</strong> Uses a modified point-mass trajectory with spin drift and crosswind jump based on Bryan Litz's empirical formulas. These are widely-used approximations and may differ from real-world behavior. Because the wind field varies down the range, the crosswind jump is applied continuously as the wind the bullet sees changes. A uniform wind reproduces Litz's published muzzle figure; applying it to downrange wind changes is our own engineering extension, not a published or experimentally validated result.<br><br>
-            <strong>Wind Model:</strong> 2D curl-noise field (with gust and turbulence presets) provides plausible horizontal patterns for gameplay, but does not model terrain effects or thermal updrafts.<br><br>
+            <strong>Wind Model:</strong> 2D curl-noise field (with gust and turbulence presets) provides plausible horizontal patterns for gameplay. It takes no account of the hills, and has no thermal updrafts.<br><br>
             <strong>Target Physics:</strong> Simplified rigid-body response for visual feedback. Real steel targets may behave differently based on mounting, material, and wear.<br><br>
             <strong>Full Disclaimers:</strong> See the <a href="../terms.html">Terms of Service</a> for complete information.
           </div>

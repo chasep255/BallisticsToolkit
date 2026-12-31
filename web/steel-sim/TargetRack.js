@@ -1,13 +1,20 @@
 import * as THREE from 'three';
 import
 {
+  mergeGeometries
+}
+from 'three/addons/utils/BufferGeometryUtils.js';
+import
+{
   Config
 }
 from './config.js';
 import
 {
+  EYE_BOLT,
   SteelTarget,
-  SteelTargetFactory
+  SteelTargetFactory,
+  eyeDrop
 }
 from './SteelTarget.js';
 import
@@ -20,6 +27,30 @@ import
   ImpactMarkFactory
 }
 from './ImpactMark.js';
+import
+{
+  weather
+}
+from './Environment.js';
+import
+{
+  SHADOW_LAYER
+}
+from './RackShadows.js';
+
+/** Steel bar between two points, in world meters */
+export function bar(from, to, radius, sides = 12)
+{
+  const along = to.clone().sub(from);
+  const geometry = new THREE.CylinderGeometry(radius, radius, along.length(), sides);
+  geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), along.normalize()));
+  const middle = from.clone().add(to).multiplyScalar(0.5);
+  geometry.userData.bar = {
+    axis: along,
+    radius
+  }; // Lets impact marks wrap around it
+  return geometry.translate(middle.x, middle.y, middle.z);
+}
 
 /**
  * Wrapper class for managing a rack of steel targets with beam and support posts
@@ -81,10 +112,7 @@ export class TargetRack
     this.beamY = this.topRight.y;
 
     this.targets = []; // Array of SteelTarget instances
-    this.beamMesh = null;
-    this.leftPostMesh = null; // Deprecated - kept for impact detection compatibility
-    this.rightPostMesh = null; // Deprecated - kept for impact detection compatibility
-    this.postInstanceIndices = [null, null]; // [leftIndex, rightIndex] - tracked by factory
+    this.frameMeshes = []; // One per bar, for impacts. Drawn as one merged mesh by the factory
     this.outwardOffset = outwardOffset; // Store default outward offset for all targets
   }
 
@@ -160,86 +188,68 @@ export class TargetRack
       });
     }
 
-    // Create beam and posts
-    this.updateBeamAndPosts();
+    this.buildFrame();
   }
 
 
   /**
-   * Update beam and support posts to span all targets
+   * Lay out the bars of the frame: beam, two posts, and a brace running back from each post
    * @private
    */
-  updateBeamAndPosts()
+  buildFrame()
   {
-    const btk = window.btk;
-
-    if (this.targets.length === 0)
+    this.removeFrame();
+    const radius = Config.TARGET_CONFIG.postRadius;
+    const top = this.beamY,
+      ground = this.bottomLeft.y,
+      z = this.center.z;
+    const V = (x, y, zz) => new THREE.Vector3(x, y, zz);
+    const bars = [
+      bar(V(this.bottomLeft.x - radius * 1.5, top, z), V(this.topRight.x + radius * 1.5, top, z), Config.TARGET_CONFIG.beamRadius)
+    ];
+    for (const x of [this.bottomLeft.x, this.topRight.x])
     {
-      // No targets, remove beam and posts if they exist
-      this.removeBeamAndPosts();
-      return;
+      bars.push(bar(V(x, ground - 0.3, z), V(x, top, z), radius));
+      bars.push(bar(V(x, ground - 0.1, z - 0.22 - this.height * 0.45), V(x, top - this.height * 0.14, z), radius * 0.72));
     }
+    this.frameMeshes = bars.map(geometry => new THREE.Mesh(geometry));
+  }
 
-    // Remove existing beam and posts
-    this.removeBeamAndPosts();
-
-    // Create beam (2" diameter)
-    // Beam radius from config (already in meters)
-    const beamRadius = Config.TARGET_CONFIG.beamRadius;
-    const beamGeometry = new THREE.CylinderGeometry(beamRadius, beamRadius, this.width, 8);
-    const beamMaterial = new THREE.MeshStandardMaterial(
+  /** Fittings that are drawn but too small to matter to a bullet */
+  getFittings()
+  {
+    const fittings = [];
+    for (const target of this.getTargets())
     {
-      color: 0xaaaaaa, // Light gray steel
-      metalness: 0.6,
-      roughness: 0.5
-    });
-    this.beamMesh = new THREE.Mesh(beamGeometry, beamMaterial);
-
-    // Rotate to horizontal (cylinder is vertical by default)
-    this.beamMesh.rotation.z = Math.PI / 2;
-    // Beam is at the top of the rack
-    this.beamMesh.position.set(this.center.x, this.beamY, this.center.z);
-    this.beamMesh.castShadow = true;
-    this.beamMesh.receiveShadow = true;
-
-    this.scene.add(this.beamMesh);
-
-    // Posts will be created as instances by TargetRackFactory
-    // Store post data for factory initialization
-    const postRadius = Config.TARGET_CONFIG.postRadius;
-    const postCenterY = this.bottomLeft.y + this.height / 2;
-
-    // Create temporary meshes for impact detection (not added to scene)
-    const postGeometry = new THREE.CylinderGeometry(postRadius, postRadius, this.height, 8);
-    const postMaterial = new THREE.MeshStandardMaterial(
+      for (const chain of target.chains)
+      {
+        // Eye bolt through the beam, with a nut on top
+        const beam = chain.top.y + eyeDrop(),
+          under = beam - Config.TARGET_CONFIG.beamRadius;
+        const add = (geometry, y) => fittings.push(geometry.translate(chain.top.x, y, chain.top.z).toNonIndexed());
+        // Turned to be square to the top link
+        const eye = new THREE.TorusGeometry(EYE_BOLT.radius, EYE_BOLT.wire, 8, 20);
+        if (chain.links % 2 === 0) eye.rotateY(Math.PI / 2);
+        add(eye, under - EYE_BOLT.below);
+        add(new THREE.CylinderGeometry(EYE_BOLT.wire, EYE_BOLT.wire, 0.02, 8), under);
+        add(new THREE.CylinderGeometry(0.013, 0.013, 0.012, 6), beam + Config.TARGET_CONFIG.beamRadius + 0.005);
+      }
+    }
+    for (const x of [this.bottomLeft.x, this.topRight.x])
     {
-      color: 0xaaaaaa, // Light gray steel
-      metalness: 0.6,
-      roughness: 0.5
-    });
-
-    // Left post - for impact detection only
-    this.leftPostMesh = new THREE.Mesh(postGeometry.clone(), postMaterial);
-    this.leftPostMesh.position.set(this.bottomLeft.x, postCenterY, this.center.z);
-    // Don't add to scene - will be instanced
-
-    // Right post - for impact detection only
-    this.rightPostMesh = new THREE.Mesh(postGeometry.clone(), postMaterial.clone());
-    this.rightPostMesh.position.set(this.topRight.x, postCenterY, this.center.z);
-    // Don't add to scene - will be instanced
+      fittings.push(new THREE.BoxGeometry(0.20, 0.016, 0.20).translate(x, this.bottomLeft.y + 0.012, this.center.z).toNonIndexed());
+      fittings.push(new THREE.CylinderGeometry(0.034, 0.034, 0.075, 12).translate(x, this.beamY - 0.05, this.center.z).toNonIndexed());
+    }
+    return fittings;
   }
 
   /**
-   * Get the frame meshes (beam and posts) for collision detection
+   * Get the frame meshes for collision detection
    * @returns {THREE.Mesh[]} Array of frame meshes
    */
   getFrameMeshes()
   {
-    const meshes = [];
-    if (this.beamMesh) meshes.push(this.beamMesh);
-    if (this.leftPostMesh) meshes.push(this.leftPostMesh);
-    if (this.rightPostMesh) meshes.push(this.rightPostMesh);
-    return meshes;
+    return this.frameMeshes;
   }
 
   /**
@@ -273,19 +283,17 @@ export class TargetRack
             {
               position: pos,
               color: Config.METAL_FRAME_DUST_CONFIG.color,
-              initialRadius: Config.METAL_FRAME_DUST_CONFIG.initialRadius,
-              growthRate: Config.METAL_FRAME_DUST_CONFIG.growthRate,
-              particleDiameter: Config.METAL_FRAME_DUST_CONFIG.particleDiameter
+              kind: Config.METAL_FRAME_DUST_CONFIG.kind,
+              size: Config.METAL_FRAME_DUST_CONFIG.size,
+              normal
             });
 
-            // Small dark impact mark (1cm)
             ImpactMarkFactory.create(
             {
+              kind: 'frame',
               position: pos,
               normal: normal,
-              mesh: targetMesh,
-              color: 0x2a2a2a, // Dark grey
-              size: 0.2 // 1cm (0.2 * 5cm base = 1cm)
+              bar: targetMesh.geometry.userData.bar
             });
           }
         }
@@ -293,34 +301,11 @@ export class TargetRack
     }
   }
 
-  /**
-   * Remove beam and posts from scene
-   * @private
-   */
-  removeBeamAndPosts()
+  /** @private */
+  removeFrame()
   {
-    if (this.beamMesh)
-    {
-      this.scene.remove(this.beamMesh);
-      if (this.beamMesh.geometry) this.beamMesh.geometry.dispose();
-      if (this.beamMesh.material) this.beamMesh.material.dispose();
-      this.beamMesh = null;
-    }
-
-    // Post meshes are not in scene (instanced), but dispose geometries for impact detection
-    if (this.leftPostMesh)
-    {
-      if (this.leftPostMesh.geometry) this.leftPostMesh.geometry.dispose();
-      if (this.leftPostMesh.material) this.leftPostMesh.material.dispose();
-      this.leftPostMesh = null;
-    }
-
-    if (this.rightPostMesh)
-    {
-      if (this.rightPostMesh.geometry) this.rightPostMesh.geometry.dispose();
-      if (this.rightPostMesh.material) this.rightPostMesh.material.dispose();
-      this.rightPostMesh = null;
-    }
+    this.frameMeshes.forEach(mesh => mesh.geometry.dispose());
+    this.frameMeshes = [];
   }
 
   /**
@@ -342,7 +327,7 @@ export class TargetRack
   }
 
   /**
-   * Clean up all resources (beam, posts, targets)
+   * Clean up all resources (frame, targets)
    */
   dispose()
   {
@@ -356,8 +341,7 @@ export class TargetRack
     }
     this.targets = [];
 
-    // Remove beam and posts
-    this.removeBeamAndPosts();
+    this.removeFrame();
   }
 }
 
@@ -372,12 +356,9 @@ export class TargetRackFactory
    */
   static racks = [];
 
-  /**
-   * Instanced mesh for all posts (shared across all racks)
-   * @type {THREE.InstancedMesh|null}
-   */
-  static postMesh = null;
-  static postScene = null;
+  /** All frames merged into one mesh */
+  static frameMesh = null;
+  static frameScene = null;
 
   /**
    * Create a new target rack and add it to the collection
@@ -389,18 +370,6 @@ export class TargetRackFactory
     const rack = new TargetRack(options);
     TargetRackFactory.racks.push(rack);
     return rack;
-  }
-
-  /**
-   * Delete all target racks
-   */
-  static deleteAll()
-  {
-    for (const rack of TargetRackFactory.racks)
-    {
-      rack.dispose();
-    }
-    TargetRackFactory.racks = [];
   }
 
   /**
@@ -453,71 +422,39 @@ export class TargetRackFactory
   }
 
   /**
-   * Initialize instanced post mesh (call once after all racks are created)
+   * Draw every frame as one mesh (call once after all racks are created)
    * @param {THREE.Scene} scene - Three.js scene
+   * @param {Object} uniforms - Landscape uniforms, for weathering and shadows
    */
-  static initializePostInstancing(scene)
+  static initializeFrames(scene, uniforms)
   {
-    // Count total posts (2 per rack)
-    const totalPosts = this.racks.length * 2;
-    if (totalPosts === 0) return;
-
-    this.postScene = scene;
-
-    // Post radius from config (already in meters)
-    const postRadius = Config.TARGET_CONFIG.postRadius;
-    const basePostHeight = 1.0; // Unit height for scaling
-
-    // Create base cylinder geometry (will be scaled per instance)
-    const postGeometry = new THREE.CylinderGeometry(postRadius, postRadius, basePostHeight, 8);
-    postGeometry.computeVertexNormals();
-
-    // Shared material for all posts
-    const postMaterial = new THREE.MeshStandardMaterial(
-    {
-      color: 0xaaaaaa, // Light gray steel
-      metalness: 0.6,
-      roughness: 0.5
-    });
-
-    // Create instanced mesh for all posts
-    this.postMesh = new THREE.InstancedMesh(postGeometry, postMaterial, totalPosts);
-    this.postMesh.castShadow = true;
-    this.postMesh.receiveShadow = true;
-    scene.add(this.postMesh);
-
-    // Assign instance indices and set matrices for each rack's posts
-    const instanceMatrix = new THREE.Matrix4();
-    const identityRotation = new THREE.Quaternion();
-    let instanceIndex = 0;
-
+    const parts = [];
     for (const rack of this.racks)
     {
-      // Calculate post center Y position
-      const postCenterY = rack.bottomLeft.y + rack.height / 2;
-
-      // Left post
-      const leftScale = new THREE.Vector3(1, rack.height / basePostHeight, 1);
-      instanceMatrix.compose(
-        new THREE.Vector3(rack.bottomLeft.x, postCenterY, rack.center.z),
-        identityRotation,
-        leftScale
-      );
-      this.postMesh.setMatrixAt(instanceIndex, instanceMatrix);
-      rack.postInstanceIndices[0] = instanceIndex++;
-
-      // Right post
-      const rightScale = new THREE.Vector3(1, rack.height / basePostHeight, 1);
-      instanceMatrix.compose(
-        new THREE.Vector3(rack.topRight.x, postCenterY, rack.center.z),
-        identityRotation,
-        rightScale
-      );
-      this.postMesh.setMatrixAt(instanceIndex, instanceMatrix);
-      rack.postInstanceIndices[1] = instanceIndex++;
+      parts.push(...rack.getFrameMeshes().map(mesh => mesh.geometry.toNonIndexed()), ...rack.getFittings());
     }
-
-    this.postMesh.instanceMatrix.needsUpdate = true;
+    if (parts.length === 0) return;
+    this.frameScene = scene;
+    this.frameMesh = new THREE.Mesh(mergeGeometries(parts), weather(new THREE.MeshStandardMaterial(
+    {
+      color: 0x7f8284,
+      roughness: 0.52,
+      metalness: 0.75
+    }), uniforms,
+    {
+      key: 'frame',
+      surface: `
+        // Galvanized, streaked and rusting from the ground up
+        float streak = texture2D(uNoise, vec2(vWeather.x * 3.1, vWeather.y * 0.6 + vWeather.z)).r;
+        float rust = smoothstep(0.52, 0.72, texture2D(uNoise, vWeather.xy * 1.3 + vWeather.z).b * 0.6 + streak * 0.4);
+        diffuseColor.rgb = mix(diffuseColor.rgb * (0.75 + 0.5 * streak), vec3(0.21, 0.105, 0.05), rust * 0.85);
+        rough = mix(rough, 0.9, rust);
+        metal = mix(metal, 0.1, rust);`
+    }));
+    this.frameMesh.frustumCulled = false;
+    this.frameMesh.layers.enable(SHADOW_LAYER);
+    scene.add(this.frameMesh);
+    parts.forEach(geometry => geometry.dispose());
   }
 
   /**
@@ -531,14 +468,13 @@ export class TargetRackFactory
     }
     TargetRackFactory.racks = [];
 
-    // Dispose instanced post mesh
-    if (this.postMesh && this.postScene)
+    if (this.frameMesh)
     {
-      this.postScene.remove(this.postMesh);
-      this.postMesh.geometry.dispose();
-      this.postMesh.material.dispose();
-      this.postMesh = null;
+      this.frameScene.remove(this.frameMesh);
+      this.frameMesh.geometry.dispose();
+      this.frameMesh.material.dispose();
+      this.frameMesh = null;
     }
-    this.postScene = null;
+    this.frameScene = null;
   }
 }

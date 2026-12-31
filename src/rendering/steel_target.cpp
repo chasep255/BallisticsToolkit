@@ -2,6 +2,7 @@
 #include "math/conversions.h"
 #include "math/random.h"
 #include "physics/constants.h"
+#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -71,6 +72,16 @@ namespace btk::rendering
     float rest_length = (world_fixed - world_attachment).magnitude();
 
     anchors_.emplace_back(local_attachment, world_fixed, rest_length);
+  }
+
+  void SteelTarget::setMotion(const btk::math::Vector3D& position, const btk::math::Quaternion& orientation, const btk::math::Vector3D& velocity, const btk::math::Vector3D& angular_velocity)
+  {
+    position_ = position;
+    orientation_ = orientation;
+    orientation_.normalize();
+    normal_ = orientation_.rotate(btk::math::Vector3D(0.0f, 0.0f, -1.0f));
+    velocity_ms_ = velocity;
+    angular_velocity_ = angular_velocity;
   }
 
   btk::math::Vector3D SteelTarget::localToWorld(const btk::math::Vector3D& local_point) const
@@ -416,8 +427,88 @@ namespace btk::rendering
     }
   }
 
+  bool SteelTarget::applyWrappedChains(float dt)
+  {
+    using btk::math::Vector3D;
+    if(anchors_.size() != 2)
+      return false;
+    const Vector3D bottom[2] = {localToWorld(anchors_[0].local_attachment_), localToWorld(anchors_[1].local_attachment_)};
+    const Vector3D across_top = anchors_[1].world_fixed_ - anchors_[0].world_fixed_;
+    const Vector3D across = bottom[1] - bottom[0];
+
+    // Follow the turn from step to step so whole turns are counted
+    constexpr float PI_F = 3.14159265f;
+    if(std::hypot(across.x, across.z) > 0.2f * across.magnitude())
+    {
+      const float now = std::atan2(-across.z, across.x) - std::atan2(-across_top.z, across_top.x);
+      twist_ += std::remainder(now - twist_, 2.0f * PI_F);
+    }
+
+    const float rho = CHAIN_TOUCH_RADIUS;
+    const float half_top = 0.5f * across_top.magnitude(), half_bottom = 0.5f * across.magnitude();
+    if(half_top <= rho || half_bottom <= rho)
+      return false;
+    const float touch = std::acos(rho / half_top) + std::acos(rho / half_bottom);
+    if(std::fabs(twist_) <= touch)
+      return false;
+
+    // Past that the chains run in to a column of radius rho, wind round it, and run out again.
+    // Unrolled, each is a straight line with this much sideways travel over the height.
+    const Vector3D middle = (bottom[0] + bottom[1]) * 0.5f;
+    const Vector3D axis = (anchors_[0].world_fixed_ + anchors_[1].world_fixed_) * 0.5f - middle;
+    const float height = axis.magnitude();
+    if(height < 1e-4f)
+      return false;
+    const Vector3D up = axis / height;
+    const float way = twist_ > 0.0f ? 1.0f : -1.0f;
+    const float travel = std::sqrt(half_top * half_top - rho * rho) + std::sqrt(half_bottom * half_bottom - rho * rho) + rho * (std::fabs(twist_) - touch);
+    const float length = std::sqrt(height * height + travel * travel);
+    const float rest = 0.5f * (anchors_[0].rest_length_ + anchors_[1].rest_length_);
+
+    float spin = angular_velocity_.dot(up);
+    if(travel > 0.94f * rest)
+    {
+      // All the chain is used up going round: it binds and the plate can turn no further
+      if(spin * way > 0.0f)
+      {
+        angular_velocity_ += up * (-1.15f * spin);
+        spin = angular_velocity_.dot(up);
+      }
+      // A plate that tumbled end over end was not winding, so do not count that as a turn
+      if(travel > 1.06f * rest)
+        twist_ -= way * 2.0f * PI_F;
+    }
+    const Vector3D middle_velocity = velocity_ms_ + angular_velocity_.cross(middle - position_);
+    const float growth = (-height * middle_velocity.dot(up) + travel * way * rho * spin) / length;
+    if(length <= rest)
+      return true; // slack, but still wound: nothing pulls
+    const float tension = std::max(0.0f, SPRING_CONSTANT * (length - rest) + CHAIN_DAMPING * growth);
+
+    for(const Vector3D& at : bottom)
+    {
+      Vector3D out = at - middle;
+      out = out - up * out.dot(up);
+      const float r = out.magnitude();
+      if(r < 1e-5f)
+        continue;
+      out = out / r;
+      const Vector3D around = up.cross(out);
+      const float s = std::min(1.0f, rho / r);
+      const Vector3D inward = out * -std::sqrt(1.0f - s * s) - around * (way * s);
+      applyForce((up * height + inward * travel) * (tension / length), at, dt);
+    }
+
+    // Links dragging over each other, as a pure turning force about the column
+    const Vector3D drag = up * (-2.0f * tension * CHAIN_FRICTION * rho * std::tanh(spin / 0.3f) * dt);
+    const Vector3D local = orientation_.conjugate().rotate(drag);
+    angular_velocity_ += orientation_.rotate(Vector3D(local.x / inertia_tensor_.x, local.y / inertia_tensor_.y, local.z / inertia_tensor_.z));
+    return true;
+  }
+
   void SteelTarget::applyChainForces(float dt)
   {
+    if(applyWrappedChains(dt))
+      return;
     for(const auto& anchor : anchors_)
     {
       // Transform local attachment to world space
@@ -504,7 +595,7 @@ namespace btk::rendering
     impacts_.emplace_back(local_pos_rotated, local_vel_rotated, bullet.getDiameter(), 0.0f);
 
     // Draw impact using clamped position to ensure it's within texture bounds
-    drawImpactOnTexture(local_pos_clamped, bullet.getDiameter(), is_front_face);
+    drawImpactOnTexture(local_pos_clamped, bullet.getDiameter(), vel_world.magnitude(), is_front_face);
   }
 
 #ifdef __EMSCRIPTEN__
@@ -535,17 +626,16 @@ namespace btk::rendering
     size_t pixel_count = texture_width_ * texture_height_;
     texture_buffer_.resize(pixel_count * 4);
 
-    // Fill entire texture with paint color (fully opaque)
-    for(size_t i = 0; i < pixel_count; ++i)
+    // Fill entire texture with paint color (fully opaque): one pixel, then keep doubling it
+    const uint8_t pixel[4] = {paint_color_[0], paint_color_[1], paint_color_[2], 255};
+    std::memcpy(texture_buffer_.data(), pixel, 4);
+    for(size_t filled = 4; filled < texture_buffer_.size(); filled *= 2)
     {
-      texture_buffer_[i * 4 + 0] = paint_color_[0]; // R
-      texture_buffer_[i * 4 + 1] = paint_color_[1]; // G
-      texture_buffer_[i * 4 + 2] = paint_color_[2]; // B
-      texture_buffer_[i * 4 + 3] = 255;             // A
+      std::memcpy(texture_buffer_.data() + filled, texture_buffer_.data(), std::min(filled, texture_buffer_.size() - filled));
     }
   }
 
-  void SteelTarget::drawImpactOnTexture(const btk::math::Vector3D& local_position, float bullet_diameter, bool is_front_face)
+  void SteelTarget::drawImpactOnTexture(const btk::math::Vector3D& local_position, float bullet_diameter, float speed, bool is_front_face)
   {
     // In local frame, target is in XY plane (Z is normal)
     // Map X and Y to UV coordinates [0, 1]
@@ -559,111 +649,126 @@ namespace btk::rendering
     }
 
     // Texture is split: left half = front face (u=0-0.5), right half = back face (u=0.5-1.0)
-    // Scale u to half width and offset to correct half
-    int half_texture_width = texture_width_ / 2;
-    int u_offset = is_front_face ? 0 : half_texture_width;
+    const int face_width = texture_width_ / 2;
+    const int u_offset = is_front_face ? 0 : face_width;
+    const float center_x = u * face_width;
+    const float center_y = v * texture_height_;
+    const float pixel_x = width_ / face_width;       // m
+    const float pixel_y = height_ / texture_height_; // m
+    const float pixel = std::max(pixel_x, pixel_y);  // m
+    const float soft = std::max(pixel, 0.0006f);     // m, half width of the blend at an edge
 
-    // Convert UV to pixel coordinates within the correct half
-    int center_x = u_offset + static_cast<int>(u * half_texture_width);
-    int center_y = static_cast<int>(v * texture_height_);
-
-    // Bounds for this face's half of the texture
-    int u_min = is_front_face ? 0 : half_texture_width;
-    int u_max = is_front_face ? half_texture_width : texture_width_;
-
-    // Draw splatter as a circle revealing metal underneath
-    // Splatter radius based on bullet diameter (scaled to texture space)
-    float splatter_radius_m = bullet_diameter * 3.0f; // 3x bullet diameter
-
-    // Calculate radius in pixels for X and Y separately to account for aspect ratio
-    // Half texture width maps to target width, full texture height maps to target height
-    int splatter_radius_px_x = static_cast<int>((splatter_radius_m / width_) * half_texture_width);
-    int splatter_radius_px_y = static_cast<int>((splatter_radius_m / height_) * texture_height_);
-    splatter_radius_px_x = std::max(3, splatter_radius_px_x);
-    splatter_radius_px_y = std::max(3, splatter_radius_px_y);
-
-    // Draw ellipse that appears circular on the target
-    for(int dy = -splatter_radius_px_y; dy <= splatter_radius_px_y; ++dy)
+    auto smooth = [](float from, float to, float x)
     {
-      for(int dx = -splatter_radius_px_x; dx <= splatter_radius_px_x; ++dx)
+      float t = std::max(0.0f, std::min(1.0f, (x - from) / (to - from)));
+      return t * t * (3.0f - 2.0f * t);
+    };
+
+    // Direction from the center, 0 to 1 around the circle. Within 0.0007 of the true angle and much
+    // cheaper, which counts here: a hit covers every pixel of a small plate.
+    auto direction = [](float y, float x)
+    {
+      const float ax = std::abs(x), ay = std::abs(y);
+      const float a = std::min(ax, ay) / std::max(std::max(ax, ay), 1e-9f);
+      float turn = a * (0.125f + 0.0435f * (1.0f - a)); // First eighth
+      turn = ay > ax ? 0.25f - turn : turn;
+      turn = x < 0.0f ? 0.5f - turn : turn;
+      return y < 0.0f ? 1.0f - turn : turn;
+    };
+
+    // A fast bullet knocks more paint off than a slow one (m)
+    const float chip = std::max(bullet_diameter * (1.5f + 1.3f * std::min(speed / 850.0f, 1.0f)), 2.0f * pixel);
+
+    // Ragged edge of the bare patch and brightness of its streaks, by direction from the center
+    constexpr int DIRECTIONS = 256;
+    float edge[DIRECTIONS];
+    float streak[DIRECTIONS];
+    constexpr int WAVES[] = {2, 3, 5, 9, 14, 23};
+    constexpr float WAVE_SIZES[] = {0.07f, 0.07f, 0.07f, 0.07f, 0.06f, 0.05f};
+    float phases[6];
+    for(float& phase : phases)
+    {
+      phase = btk::math::Random::uniform(0.0f, 2.0f * M_PI_F);
+    }
+    for(int i = 0; i < DIRECTIONS; ++i)
+    {
+      float ragged = 1.0f;
+      for(int k = 0; k < 6; ++k)
       {
-        int px = center_x + dx;
-        int py = center_y + dy;
-
-        // Check bounds - confine to correct half of texture
-        if(px < u_min || px >= u_max || py < 0 || py >= texture_height_)
-          continue;
-
-        // Calculate normalized distance (ellipse equation: (dx/rx)^2 + (dy/ry)^2 <= 1)
-        float nx = static_cast<float>(dx) / splatter_radius_px_x;
-        float ny = static_cast<float>(dy) / splatter_radius_px_y;
-        float dist = std::sqrt(nx * nx + ny * ny);
-
-        if(dist <= 1.0f)
-        {
-          // Blend from metal (center) to paint (edge)
-          float blend = dist * dist; // Quadratic falloff for softer edge (dist is already 0-1)
-
-          size_t pixel_idx = (py * texture_width_ + px) * 4;
-
-          // Blend between metal and paint colors
-          texture_buffer_[pixel_idx + 0] = static_cast<uint8_t>(metal_color_[0] * (1.0f - blend) + paint_color_[0] * blend);
-          texture_buffer_[pixel_idx + 1] = static_cast<uint8_t>(metal_color_[1] * (1.0f - blend) + paint_color_[1] * blend);
-          texture_buffer_[pixel_idx + 2] = static_cast<uint8_t>(metal_color_[2] * (1.0f - blend) + paint_color_[2] * blend);
-          texture_buffer_[pixel_idx + 3] = 255; // Fully opaque
-        }
+        ragged += WAVE_SIZES[k] * std::sin(WAVES[k] * 2.0f * M_PI_F * i / DIRECTIONS + phases[k]);
       }
+      edge[i] = chip * ragged;
+      streak[i] = btk::math::Random::uniform(-1.0f, 1.0f);
     }
 
-    // Draw sharp spikes radiating outward
-    int num_spikes = 10 + btk::math::Random::uniformInt(-4, 4);
-
-    for(int spike = 0; spike < num_spikes; ++spike)
+    // Bullet fragments scratch the paint outward, at most one to a sector
+    constexpr int SECTORS = 36;
+    struct Fleck
     {
-      // Base angle evenly distributed, with random variation
-      float base_angle = (2.0f * M_PI_F * spike) / num_spikes;
-      float angle_variation = btk::math::Random::uniform(-0.3f, 0.3f);
-      float angle = base_angle + angle_variation;
+      float angle, start, end, half_width; // rad from the middle of the sector, then m
+    };
+    Fleck flecks[SECTORS];
+    float reach = chip * 1.7f; // m, farthest pixel that can change
+    for(Fleck& fleck : flecks)
+    {
+      bool loose = btk::math::Random::uniform(0.0f, 1.0f) < 0.4f; // Landed away from the patch
+      fleck.angle = btk::math::Random::uniform(-0.05f, 0.05f);
+      fleck.start = loose ? chip * btk::math::Random::uniform(1.2f, 2.0f) : 0.0f;
+      fleck.end = loose ? fleck.start + chip * btk::math::Random::uniform(0.1f, 0.4f) : chip * btk::math::Random::uniform(1.0f, 2.1f);
+      fleck.half_width = bullet_diameter * btk::math::Random::uniform(0.03f, 0.11f);
+      reach = std::max(reach, fleck.end);
+    }
 
-      // Direction in normalized space, then scale by aspect ratio for pixel space
-      float dir_nx = std::cos(angle);
-      float dir_ny = std::sin(angle);
+    const int x_from = std::max(0, static_cast<int>(center_x - reach / pixel_x));
+    const int x_to = std::min(face_width - 1, static_cast<int>(center_x + reach / pixel_x) + 1);
+    const int y_from = std::max(0, static_cast<int>(center_y - reach / pixel_y));
+    const int y_to = std::min(texture_height_ - 1, static_cast<int>(center_y + reach / pixel_y) + 1);
 
-      // Random spike length (in normalized units, like splatter radius)
-      float length_randomness = btk::math::Random::uniform(0.8f, 1.2f);
-      float spike_length_norm = 3.0f * length_randomness; // 3x splatter radius
-      float spike_width = 2.5f * btk::math::Random::uniform(0.8f, 1.2f);
-
-      // Draw spike as a thin triangle
-      for(float t = 0.0f; t < spike_length_norm; t += 0.05f)
+    for(int py = y_from; py <= y_to; ++py)
+    {
+      for(int px = x_from; px <= x_to; ++px)
       {
-        float width_at_t = spike_width * (1.0f - t / spike_length_norm); // Taper to point
+        const float dx = (px + 0.5f - center_x) * pixel_x;
+        const float dy = (py + 0.5f - center_y) * pixel_y;
+        const float r = std::sqrt(dx * dx + dy * dy);
+        if(r > reach)
+          continue;
 
-        // Convert normalized position to pixel position
-        int spike_x = center_x + static_cast<int>(dir_nx * t * splatter_radius_px_x);
-        int spike_y = center_y + static_cast<int>(dir_ny * t * splatter_radius_px_y);
+        const float turn = direction(dy, dx);
+        const float at = turn * DIRECTIONS;
+        const int i = static_cast<int>(at) % DIRECTIONS;
+        const float between = at - std::floor(at);
+        const float edge_here = edge[i] + (edge[(i + 1) % DIRECTIONS] - edge[i]) * between;
+        const float streak_here = streak[i] + (streak[(i + 1) % DIRECTIONS] - streak[i]) * between;
 
-        // Draw width of spike at this point
-        for(int w = -static_cast<int>(width_at_t); w <= static_cast<int>(width_at_t); ++w)
+        // How much paint is gone here
+        float bare = 1.0f - smooth(edge_here - soft, edge_here + soft, r);
+        const float sector = turn * SECTORS;
+        const Fleck& fleck = flecks[static_cast<int>(sector) % SECTORS];
+        if(r > fleck.start && r < fleck.end)
         {
-          int px = spike_x + static_cast<int>(dir_ny * w);
-          int py = spike_y - static_cast<int>(dir_nx * w);
-
-          // Check bounds - confine to correct half of texture
-          if(px >= u_min && px < u_max && py >= 0 && py < texture_height_)
-          {
-            size_t pixel_idx = (py * texture_width_ + px) * 4;
-
-            // Fade spike from metal to paint along its length
-            float fade = t / spike_length_norm;
-            fade = fade * fade; // Quadratic falloff
-
-            texture_buffer_[pixel_idx + 0] = static_cast<uint8_t>(metal_color_[0] * (1.0f - fade) + paint_color_[0] * fade);
-            texture_buffer_[pixel_idx + 1] = static_cast<uint8_t>(metal_color_[1] * (1.0f - fade) + paint_color_[1] * fade);
-            texture_buffer_[pixel_idx + 2] = static_cast<uint8_t>(metal_color_[2] * (1.0f - fade) + paint_color_[2] * fade);
-            texture_buffer_[pixel_idx + 3] = 255;
-          }
+          const float off = (sector - std::floor(sector) - 0.5f) * 2.0f * M_PI_F / SECTORS;
+          const float side = std::abs(off - fleck.angle) * r;
+          const float taper = fleck.half_width * std::sqrt(1.0f - (r - fleck.start) / (fleck.end - fleck.start));
+          bare = std::max(bare, std::max(0.0f, std::min(1.0f, (taper - side) / pixel + 0.5f)) * std::min(1.0f, 2.0f * taper / pixel));
         }
+
+        // Bright scoured steel around the lead that splashed in the middle
+        const float lead = 1.0f - smooth(0.25f * chip, 0.85f * chip, r * (1.0f + 0.25f * streak_here));
+        const float tone = (1.30f + 0.16f * streak_here) * (1.0f - lead) + (0.62f + 0.10f * streak_here) * lead;
+        const float soot = 0.45f * (1.0f - smooth(0.9f * chip, 1.6f * chip, r));
+
+        uint8_t* texel = &texture_buffer_[(static_cast<size_t>(py) * texture_width_ + u_offset + px) * 4];
+        for(int c = 0; c < 3; ++c)
+        {
+          const float around = texel[c] * (1.0f - soot * (1.0f - bare));
+          texel[c] = static_cast<uint8_t>(std::min(255.0f, around + (metal_color_[c] * tone - around) * bare));
+        }
+
+        // Alpha holds the height of the surface: 255 is fresh paint, then bare steel, then the dish the bullet left
+        const float dish = 1.0f - smooth(0.0f, 0.75f * chip, r);
+        const float height = 255.0f - 45.0f * bare - 150.0f * dish;
+        texel[3] = static_cast<uint8_t>(std::min(static_cast<float>(texel[3]), std::max(0.0f, height)));
       }
     }
   }

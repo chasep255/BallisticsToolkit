@@ -40,6 +40,8 @@
   margin: 20px 0;
   position: relative;
   width: 100%; /* Let canvas width track container/page width */
+  border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
 }
 
 /* Fullscreen mode */
@@ -59,6 +61,7 @@
   max-width: none;
   max-height: none;
   border: none;
+  border-radius: 0;
 }
 
 .canvas-container:fullscreen .quick-keys {
@@ -78,155 +81,125 @@
   max-width: none;
   max-height: none;
   border: none;
+  border-radius: 0;
 }
 
 #steelCanvas {
-  border: 1px solid #ddd;
-  background: #f8f9fa;
+  background: #0f1113;
   width: 100%;
   height: auto;
   aspect-ratio: 16 / 9;
   display: block;
+  border-radius: 10px 10px 0 0;
 }
 
-/* Mobile Dial Controls - positioned below HUD area */
-.dial-controls {
+.canvas-holder {
+  position: relative;
+  width: 100%;
+}
+
+/* Covers the canvas while the range downloads and gets built */
+.loading-panel {
   position: absolute;
-  top: 110px; /* Below the HUD elements */
-  left: 10px;
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  background: rgba(0, 0, 0, 0.6);
-  padding: 6px 10px;
-  border-radius: 8px;
-  z-index: 100;
-}
-
-.dial-group {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.dial-label {
-  color: #aaa;
-  font-size: 10px;
-  font-weight: bold;
-  margin-right: 2px;
-}
-
-.dial-btn {
-  width: 32px;
-  height: 32px;
-  border: none;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.15);
-  color: #fff;
-  font-size: 14px;
-  cursor: pointer;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  touch-action: manipulation; /* Prevent double-tap zoom */
-  user-select: none;
-  transition: background 0.15s;
+  background: radial-gradient(circle at 50% 45%, #1d2126, #0f1113 75%);
+  border-radius: 10px 10px 0 0;
+  transition: opacity 0.35s, visibility 0.35s;
 }
 
-.dial-btn:hover {
-  background: rgba(255, 255, 255, 0.25);
+.loading-panel.done {
+  opacity: 0;
+  visibility: hidden;
 }
 
-.dial-btn:active {
-  background: rgba(255, 255, 255, 0.35);
+.canvas-container:fullscreen .loading-panel {
+  border-radius: 0;
 }
 
-.dial-reset {
-  font-size: 18px;
-  margin-left: 2px;
+.loading-box {
+  width: min(360px, 74%);
+  color: #e6e9ec;
+  font-size: 15px;
 }
 
-/* Responsive dial controls */
-@media (max-width: 600px) {
-  .dial-controls {
-    top: 80px;
-    padding: 4px 6px;
-    gap: 4px;
-  }
-  .dial-btn {
-    width: 28px;
-    height: 28px;
-    font-size: 12px;
-  }
-  .dial-label {
-    display: none; /* Hide labels on small screens */
-  }
-  .dial-reset {
-    font-size: 14px;
-  }
+.loading-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 9px;
 }
 
-/* Fullscreen adjustments */
-.canvas-container:fullscreen .dial-controls {
-  top: 120px;
+#loadingPercent {
+  color: #8b939c;
+  font-variant-numeric: tabular-nums;
 }
 
-@media (max-height: 500px) {
-  /* Landscape mobile - move to right side */
-  .dial-controls {
-    top: 10px;
-    left: auto;
-    right: 10px;
-    flex-direction: column;
-  }
-  .dial-group {
-    flex-direction: row;
-  }
+.loading-track {
+  height: 6px;
+  border-radius: 3px;
+  background: #2b3036;
+  overflow: hidden;
+}
+
+/* Scaled, not resized, so it keeps gliding while the page is busy */
+.loading-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: #e2512f;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.4s ease-out;
+}
+
+.loading-fill.jump {
+  transition: none;
 }
 
 /* Quick key guide (displayed below canvas) */
 .quick-keys {
+  box-sizing: border-box;
+  width: 100%;
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 24px;
-  padding: 12px;
-  background: rgba(255, 255, 255, 0.95);
-  border: 1px solid #ddd;
-  border-top: none;
-  border-radius: 0 0 8px 8px;
+  gap: 10px 28px;
+  padding: 14px 18px;
+  background: #1a1d21;
+  border-radius: 0 0 10px 10px;
   font-size: 13px;
-  color: #333;
+  line-height: 1.7;
+  color: #c3c9d0;
   flex-wrap: wrap;
 }
 
-.quick-keys-section {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.quick-keys strong {
+  color: #f2f4f6;
+  font-weight: 600;
 }
 
 .quick-keys-disclaimer {
   flex-basis: 100%;
   text-align: center;
-  color: #666;
+  color: #8b939c;
   font-size: 12px;
-  line-height: 1.35;
-  margin-top: 2px;
+  line-height: 1.4;
 }
 
 .quick-keys kbd {
   display: inline-block;
-  padding: 3px 6px;
-  font-family: 'Courier New', monospace;
+  padding: 1px 6px;
+  font-family: inherit;
   font-size: 11px;
-  font-weight: bold;
-  color: #333;
-  background: linear-gradient(to bottom, #f9f9f9 0%, #e8e8e8 100%);
-  border: 1px solid #aaa;
-  border-radius: 3px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), inset 0 0 0 1px rgba(255, 255, 255, 0.7);
-  text-shadow: 0 1px 0 #fff;
+  font-weight: 600;
+  line-height: 1.6;
+  color: #e6e9ec;
+  background: #2b3036;
+  border: 1px solid #434a52;
+  border-bottom-width: 2px;
+  border-radius: 4px;
   white-space: nowrap;
   margin: 0 1px;
 }
@@ -253,16 +226,19 @@
   #steelCanvas {
     max-height: 80vh;
   }
-  
-  .quick-keys {
-    font-size: 11px;
-    gap: 12px;
-    padding: 8px;
+
+  /* Upright phone: the scope goes on top, the readouts and dial below it */
+  @media (orientation: portrait) {
+    .canvas-container:not(:fullscreen) #steelCanvas {
+      aspect-ratio: 10 / 14.6;
+      max-height: 88vh;
+      max-height: 88svh;
+    }
   }
   
-  .quick-keys kbd {
-    padding: 2px 4px;
-    font-size: 10px;
+  .quick-keys {
+    font-size: 12px;
+    padding: 10px 12px;
   }
 }
 
