@@ -34,6 +34,7 @@ import
 from './LooseSteel.js';
 import
 {
+  Terrain,
   bermRise,
   bermShape
 }
@@ -131,6 +132,27 @@ import
   ShotFactory
 }
 from './Shot.js';
+import
+{
+  ShotRecord,
+  nameOf
+}
+from './ShotRecord.js';
+import
+{
+  ShotAnalysis
+}
+from './ShotAnalysis.js';
+import
+{
+  WindField
+}
+from './WindArrows.js';
+import
+{
+  SceneFreeze
+}
+from './SceneFreeze.js';
 import
 {
   Trace
@@ -298,6 +320,15 @@ class SteelSimulator
     this.flyCamShot = null;
     this.flyCamHoldUntilMs = null; // After impact, hold cam for a moment before exiting
 
+    // A closer look at the last shot
+    this.analysis = null;
+    this.analyzeButton = null;
+    this.lastShot = null; // ShotRecord
+    this.impactFreeze = null; // The range just after it struck
+    this.presentFreeze = null; // The range to come back to
+    this.lockAgain = false; // Aiming when it was opened
+    this.analysisWanted = false;
+
     // State
     this.isRunning = false;
     this.animationId = null;
@@ -425,6 +456,11 @@ class SteelSimulator
 
     // Stop any active dial repeat
     this.stopDialRepeat();
+
+    this.lockAgain = false;
+    this.analysis?.close(); // Puts the range back first
+    this.analysis?.dispose();
+    this.analyzeButton?.remove();
 
     // Drop fly-cam reference; the underlying shot is owned by ShotFactory and
     // will be disposed by ShotFactory.deleteAll() below.
@@ -780,6 +816,11 @@ class SteelSimulator
       modelManager: this.modelManager
     });
 
+    const land = [...this.scene.children]; // Stays as it is when the range is frozen
+    const getLand = () => [...new Set([...land, ...this.landscape.vegetation.treeMeshes])];
+    this.impactFreeze = new SceneFreeze(this.scene, getLand);
+    this.presentFreeze = new SceneFreeze(this.scene, getLand);
+
     this.requestShaders(); // These take the longest, and can go on while the rest gets built
 
     // Dust and splash use the landscape's noise texture
@@ -797,6 +838,8 @@ class SteelSimulator
     this.createWindFlags();
 
     this.prepareCrack();
+
+    this.createAnalysis();
 
     // The scope's place on the page
     this.scopeLayer = this.compositionRenderer.createLayer();
@@ -999,6 +1042,8 @@ class SteelSimulator
     const layout = pageLayout(this.compositionRenderer.getAspect());
     this.scopeLayer.place(layout.scope.x, layout.scope.y, layout.scope.diameter);
     this.hud.place(layout, this.compositionRenderer.canvasHeight);
+    this.analyzeButton.style.left = `${(layout.button.x / this.compositionRenderer.getAspect() + 1) * 50}%`;
+    this.analyzeButton.style.top = `${(1 - layout.button.y) * 50}%`;
   }
 
   setupWindGenerator()
@@ -1116,6 +1161,7 @@ class SteelSimulator
 
     this.compositionRenderer.handleResize(width, height);
     this.placeEverything();
+    this.analysis?.resize();
   }
 
   // ===== TARGET RACK CREATION =====
@@ -1388,6 +1434,11 @@ class SteelSimulator
   applySettings(params)
   {
     const changed = new Set(SETTING_KEYS.filter(key => params[key] !== undefined && params[key] !== this[key]));
+    if (changed.size > 0)
+    {
+      this.lockAgain = false; // The mouse is busy in the menu
+      this.analysis?.close(); // What is changed has to be the range as it is now
+    }
     for (const key of changed) this[key] = params[key];
 
     if (changed.has('graphics')) this.quality.choose(this.graphics);
@@ -1625,6 +1676,19 @@ class SteelSimulator
 
   onKeyDown(event)
   {
+    if (this.analysis?.isOpen)
+    {
+      this.analysis.onKey(event);
+      return;
+    }
+
+    // A: look at the last shot
+    if ((event.key === 'a' || event.key === 'A') && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !event.target.closest?.('input, select, textarea'))
+    {
+      this.askForAnalysis();
+      return;
+    }
+
     // Keep Tab from moving to the page's settings while aiming
     if (event.key === 'Tab' && this.scopeMode)
     {
@@ -2068,7 +2132,7 @@ class SteelSimulator
     }
 
     // Block firing while fly-with-bullet camera mode is still active for the previous shot.
-    if (this.flyCamShot)
+    if (this.flyCamShot || this.analysis?.isOpen)
     {
       return;
     }
@@ -2159,6 +2223,7 @@ class SteelSimulator
       scene: this.scene
     });
     shot.crack = crack;
+    this.keepRecord(shot);
 
     // Trigger recoil *after* the shot is created so the ballistics for this shot
     // use the pre-recoil aim (recoil affects subsequent shots unless corrected).
@@ -2174,6 +2239,162 @@ class SteelSimulator
       this.flyCamShot = shot;
       this.scope.enterFlyCam();
     }
+  }
+
+  // ===== LAST SHOT =====
+
+  createAnalysis()
+  {
+    const holder = this.canvas.parentElement;
+    this.analysis = new ShotAnalysis(
+    {
+      holder,
+      renderer: this.compositionRenderer.renderer,
+      scene: this.scene,
+      landscape: this.landscape,
+      surfaceAt: (x, z) => Terrain.covers(x, z) ? this.surfaceAt(x, z) : this.landscape.terrain.surroundingHeight(x, z),
+      onView: (camera) =>
+      {
+        BoarFactory.showDetail(camera.position);
+        ZombieFactory.showDetail(camera.position);
+      },
+      onClose: () => this.endAnalysis()
+    });
+    const button = this.analyzeButton = document.createElement('button');
+    button.type = 'button';
+    button.className = 'analyze-button';
+    button.title = 'See the path of the last shot and the moment it struck (A)';
+    button.hidden = true; // Until there is a shot
+    button.addEventListener('click', () =>
+    {
+      button.blur(); // The space bar would press it again
+      this.askForAnalysis();
+    });
+    holder.appendChild(button);
+  }
+
+  /** Start writing down what this shot does */
+  keepRecord(shot)
+  {
+    this.scope.updateCameraLookAt();
+    const camera = this.scope.getCamera();
+    this.lastShot = new ShotRecord(
+    {
+      from: camera.position.clone(),
+      way: new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion)
+    });
+    this.lastShot.join(shot);
+    this.frozenEvent = null; // What the frozen range shows
+    this.freezeAt = null;
+    this.frozenWind = null;
+    this.analysisWanted = false;
+    this.analyzeButton.textContent = 'Analyze shot';
+    this.analyzeButton.hidden = false;
+  }
+
+  /** Write down what a bullet struck */
+  noteStrike(shot, time, at, speed, { name, hit = false, brushed = false, then = 'stopped' })
+  {
+    shot.record?.strike(shot,
+    {
+      t: shot.began + time,
+      x: at.x,
+      y: at.y,
+      z: at.z,
+      v: speed,
+      name,
+      hit,
+      brushed,
+      then
+    });
+  }
+
+  /** Freeze the range a moment after the last shot strikes, and open the analysis if it was asked for */
+  watchLastShot()
+  {
+    const FREEZE_AFTER_S = 0.1; // Long enough for dust and pieces to show
+    const record = this.lastShot;
+    if (!record) return;
+    const now = this.timeManager.getElapsedTime();
+    if (record.main && record.main !== this.frozenEvent)
+    {
+      this.frozenEvent = record.main;
+      this.freezeAt = now + FREEZE_AFTER_S;
+    }
+    this.frozenWind?.fill(12);
+    if (this.freezeAt !== null && now >= this.freezeAt)
+    {
+      this.freezeAt = null;
+      this.impactFreeze.capture(this.getMovingUniforms());
+      this.frozenWind = this.getWindField();
+    }
+    // A bullet that bounced off or went through gets to land too, unless it was asked for twice
+    if (this.analysisWanted && this.freezeAt === null && (record.isDone(Config.LANDSCAPE_CONFIG.maxBulletRange) || (this.analysisHurry && record.main))) this.beginAnalysis();
+    else if (this.analysisWanted && record.main && this.freezeAt === null) this.analyzeButton.textContent = 'Still flying. Open now';
+  }
+
+  getMovingUniforms()
+  {
+    return [this.landscape.uniforms.uTime, ...ZombieFactory.zombies.flatMap(zombie => Object.values(zombie.look))];
+  }
+
+  /** For the wind everywhere on the range, from now on */
+  getWindField()
+  {
+    return new WindField(this.windGenerator, this.btk.Conversions.yardsToMeters(1850)); // A little past the last rack
+  }
+
+  /** Opens right away, or once the bullet has landed. Asking again after the first impact does not wait for the rest. */
+  askForAnalysis()
+  {
+    if (!this.isRunning || !this.lastShot || this.analysis.isOpen) return;
+    this.analysisHurry = this.analysisWanted && Boolean(this.lastShot.main);
+    if (this.analysisWanted) return;
+    this.analysisWanted = true;
+    this.analyzeButton.textContent = 'Waiting for impact';
+  }
+
+  beginAnalysis()
+  {
+    this.analysisWanted = false;
+    this.stopDialRepeat();
+    this.endFlyCam();
+    this.analysisFrom = performance.now();
+    this.lockAgain = document.pointerLockElement === this.canvas;
+    if (this.lockAgain) document.exitPointerLock();
+    this.timeManager.pause();
+    this.analyzeButton.hidden = true;
+
+    this.presentFreeze.capture(this.getMovingUniforms());
+    if (this.frozenEvent) this.impactFreeze.apply();
+    if (this.prairieDogsEnabled) PrairieDogFactory.showDetail();
+    this.landscape.shadows.redraw();
+    this.analysis.open(this.lastShot,
+    {
+      measured: this.lastShot.measure(this.btk, this.rifleZero.atmosphere, Config.BULLET_SUBSTEP_S),
+      windField: (this.frozenWind ?? this.getWindField()).fill(),
+      moa: this.scopeType === 'moa',
+      samples: this.quality.level.samples
+    });
+  }
+
+  /** Everything goes on from where it was */
+  endAnalysis()
+  {
+    this.presentFreeze.apply();
+    this.presentFreeze.clear();
+    this.landscape.shadows.redraw();
+    this.analyzeButton.textContent = 'Analyze shot';
+    this.analyzeButton.hidden = false;
+    const away = performance.now() - this.analysisFrom;
+    for (const shot of ShotFactory.getShots()) shot.createdAtMs += away;
+    this.lastFrameTime = undefined;
+    this.lastHudUpdateTime = null; // The time away does not count as slow frames
+    this.lastHudFrameCount = this.renderStats?.getTotalFrameCount() ?? 0;
+    this.timeManager.resume();
+    // The browser may say no, and then a click on the scope does it
+    if (this.lockAgain) this.canvas.requestPointerLock()?.catch?.(() =>
+    {});
   }
 
   /** Bullet to look at in fly-with-bullet mode, drawn larger than life so it can be seen */
@@ -2562,6 +2783,13 @@ class SteelSimulator
           this.follow(shot, next);
         }
 
+        this.noteStrike(shot, impact.time, at, velocity.length(),
+        {
+          name: nameOf(userData),
+          hit: Boolean(userData.target) || (absorbed < Infinity && absorbed > 0),
+          then: through ? 'through' : rest ? (rest.glanced ? 'bounced' : 'through') : 'stopped'
+        });
+
         const inBody = absorbed < Infinity;
         // What a bullet hits after a body makes no sound, or it would seem to come from the body
         const heard = !shot.hush || (shot.hush === 'soft' && ['steel', 'chain', 'tube'].includes(userData.soundName));
@@ -2725,6 +2953,7 @@ class SteelSimulator
     next.cleanBc = shot.cleanBc;
     next.told = shot.told;
     next.hush = shot.hush;
+    shot.record?.join(next);
     const late = shot.getTrajectory().getTotalTime() - time;
     if (late > 1e-4) next.advanceSubstep(late);
     return next;
@@ -2850,6 +3079,12 @@ class SteelSimulator
   passCloth(shot, time, cloth, velocity)
   {
     tugCloth(cloth, velocity.clone().normalize());
+    this.noteStrike(shot, time, cloth.point, velocity.length(),
+    {
+      name: 'Flag',
+      brushed: true,
+      then: 'through'
+    });
     this.carryOn(shot, time, cloth.point, velocity, cloth.normal, STUFF.cloth, 0.0003);
     shot.markDead(time);
   }
@@ -2880,7 +3115,12 @@ class SteelSimulator
       });
       const landed = new THREE.Vector3(position.x, position.y, position.z);
       const wasTold = shot.told;
-      this.carryOn(shot, shot.groundTime, landed, new THREE.Vector3(velocity.x, velocity.y, velocity.z), this.landscape.terrain.normalAt(position.x, position.z), STUFF.soil);
+      const rest = this.carryOn(shot, shot.groundTime, landed, new THREE.Vector3(velocity.x, velocity.y, velocity.z), this.landscape.terrain.normalAt(position.x, position.z), STUFF.soil);
+      this.noteStrike(shot, shot.groundTime, landed, velocity.magnitude(),
+      {
+        name: 'Ground',
+        then: rest ? (rest.glanced ? 'bounced' : 'through') : 'stopped'
+      });
       this.endCrack(shot, shot.groundTime, position);
       velocity.delete();
       position.delete();
@@ -2906,6 +3146,14 @@ class SteelSimulator
   animate()
   {
     if (!this.isRunning) return;
+
+    if (this.analysis?.isOpen)
+    {
+      // The range stands still
+      this.animationId = requestAnimationFrame(() => this.animate());
+      this.analysis.render();
+      return;
+    }
 
     const frameStartTime = performance.now();
 
@@ -2964,6 +3212,9 @@ class SteelSimulator
     {
       ZombieFactory.updateAll(dt);
     }
+
+    this.watchLastShot();
+    if (this.analysis.isOpen) return; // Draws from the next frame on
 
     // Check for long-press focus gesture
     this.checkLongPressFocus();

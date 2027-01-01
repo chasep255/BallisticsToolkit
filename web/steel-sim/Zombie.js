@@ -34,6 +34,7 @@ from './Environment.js';
 
 const LOG_PREFIX = '[Zombie]';
 const DETAIL_RANGE = 320; // m, ones past this are drawn with the simple shape
+const DETAIL_VIEW = 90; // m from the free camera of the shot analysis
 const HEIGHT = 1.9; // m, how deep one starts in the ground
 const MAX_WOUNDS = 12;
 const GRAVITY = 9.81;
@@ -985,6 +986,16 @@ export class ZombieFactory
   static setDetail(on)
   {
     ZombieFactory.detail = on;
+  }
+
+  /** For a camera that leaves the bench: the full shape on the ones near it, however far downrange */
+  static showDetail(eye)
+  {
+    for (const zombie of ZombieFactory.zombies)
+    {
+      zombie.near.visible = zombie.group.position.distanceTo(eye) < DETAIL_VIEW;
+      zombie.far.visible = !zombie.near.visible;
+    }
   }
 
   static updateAll(dt)

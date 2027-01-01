@@ -41,6 +41,7 @@ from './DustCloud.js';
 
 const LOG_PREFIX = '[Boar]';
 const FUR_RANGE = 450; // m, hogs past this are drawn without their bristles
+const DETAIL_VIEW = 90; // m from the free camera of the shot analysis
 const HALF_WIDTH = 0.14; // m, how high the middle of one lying on its side is off the ground
 const BACK_HEIGHT = 0.8; // m
 const GRAVITY = 9.81;
@@ -1010,6 +1011,16 @@ export class BoarFactory
     boar.material.opacity = 0;
 
     return boar;
+  }
+
+  /** For a camera that leaves the bench: the full shape on the ones near it, however far downrange */
+  static showDetail(eye)
+  {
+    for (const boar of BoarFactory.boars)
+    {
+      boar.near.visible = boar.boarGroup.position.distanceTo(eye) < DETAIL_VIEW;
+      boar.far.visible = !boar.near.visible;
+    }
   }
 
   /**

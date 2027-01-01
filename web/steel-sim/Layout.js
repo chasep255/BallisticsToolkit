@@ -8,11 +8,12 @@
 
 const EDGE = 0.06; // Space around things
 const RIM = 1.055; // The eyepiece is this much wider than the scope
+const BUTTON = 0.18; // Height the button under the card takes, with the space around it
 export const CARD_SHAPE = 0.62; // Height of the readout card over its width
 
 /**
  * @param {number} aspect - Page width / height
- * @returns {{scope, card, dial}} Centers x, y with a diameter, or a width for the card
+ * @returns {{scope, card, dial, button}} Centers x, y with a diameter, or a width for the card. The button only has a center.
  */
 export function pageLayout(aspect)
 {
@@ -23,12 +24,26 @@ export function pageLayout(aspect)
   return column(aspect, full);
 }
 
+/** Under the readout card, `gap` from its edge to the middle of the button */
+function underCard(card, gap = 0.15)
+{
+  return {
+    x: card.x,
+    y: card.y - card.width * CARD_SHAPE / 2 - gap
+  };
+}
+
 function centered(aspect, diameter, beside)
 {
   const card = Math.min(beside, 0.78);
   const dial = Math.min(beside, 0.82);
   // Beside the scope, not out at the far edges of a very wide page
   const x = 1 + EDGE / 2 + Math.max(card, dial) / 2 + Math.min((beside - Math.max(card, dial)) / 2, 0.25);
+  const readout = {
+    x: -x,
+    y: 1 - EDGE - card * CARD_SHAPE / 2,
+    width: card
+  };
   return {
     scope:
     {
@@ -36,12 +51,8 @@ function centered(aspect, diameter, beside)
       y: 0,
       diameter
     },
-    card:
-    {
-      x: -x,
-      y: 1 - EDGE - card * CARD_SHAPE / 2,
-      width: card
-    },
+    card: readout,
+    button: underCard(readout),
     dial:
     {
       x,
@@ -58,6 +69,11 @@ function column(aspect, full)
   const card = Math.min(width, 0.78),
     dial = Math.min(width, 0.82);
   const x = -aspect + EDGE + width / 2;
+  const readout = {
+    x,
+    y: 1 - EDGE - card * CARD_SHAPE / 2,
+    width: card
+  };
   return {
     scope:
     {
@@ -65,12 +81,8 @@ function column(aspect, full)
       y: 0,
       diameter
     },
-    card:
-    {
-      x,
-      y: 1 - EDGE - card * CARD_SHAPE / 2,
-      width: card
-    },
+    card: readout,
+    button: underCard(readout),
     dial:
     {
       x,
@@ -88,8 +100,14 @@ function tall(aspect)
   const diameter = Math.min((2 * aspect - edge) / RIM, (1.5 - 2 * edge) / RIM);
   const rest = 2 - diameter * RIM - 2.5 * edge;
   const dial = Math.min(rest, wide * 0.46);
-  const card = Math.min(wide - dial, rest / CARD_SHAPE, 0.8);
+  // The button goes under the card, and the two are centered together
+  const card = Math.min(wide - dial, (rest - BUTTON) / CARD_SHAPE, 0.8);
   const y = -1 + edge + rest / 2;
+  const readout = {
+    x: -aspect + edge + (wide - dial) / 2,
+    y: y + BUTTON / 2,
+    width: card
+  };
   return {
     scope:
     {
@@ -97,12 +115,8 @@ function tall(aspect)
       y: 1 - edge / 2 - diameter * RIM / 2,
       diameter
     },
-    card:
-    {
-      x: -aspect + edge + (wide - dial) / 2,
-      y,
-      width: card
-    },
+    card: readout,
+    button: underCard(readout, BUTTON * 0.6),
     dial:
     {
       x: aspect - edge - dial / 2,

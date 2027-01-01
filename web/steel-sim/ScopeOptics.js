@@ -47,6 +47,32 @@ const GLASS_FRINGE = 0.0022; // How far red and blue come apart there
 const FOV_CLEAR = 42; // None at this and wider, about 8x
 const FOV_FULL = 14; // All of it at this and narrower, about 24x
 
+// From the light in the scene to the finished picture
+export const TONE_GLSL = `
+  // Filmic curve: keeps highlights from clipping and gives the darks some weight
+  vec3 film(vec3 x) {
+    x *= 0.88;
+    return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+  }
+
+  // Color grade, the last touch on the finished picture: shadows lean toward the blue of the
+  // sky and highlights toward the sun, and contrast goes up a little. Dirt and grass get duller and
+  // the sky richer, while paint, already vivid, is left alone so the targets stand out.
+  vec3 grade(vec3 c) {
+    c = sqrt(c); // About how bright it looks to the eye
+    c *= vec3(0.985, 1.0, 1.045); // Takes some yellow off the dry grass
+    float l = dot(c, vec3(0.30, 0.59, 0.11));
+    c += (1.0 - smoothstep(0.05, 0.55, l)) * vec3(-0.016, -0.002, 0.024);
+    c += smoothstep(0.50, 0.95, l) * vec3(0.016, 0.004, -0.014);
+    float hi = max(c.r, max(c.g, c.b)), lo = min(c.r, min(c.g, c.b));
+    float vivid = (hi - lo) / max(hi, 0.01);
+    float earth = smoothstep(0.02, 0.14, c.g - c.b); // Red plates stay out of this, even pale with haze
+    c = clamp(mix(vec3(l), c, 1.0 + mix(0.20, -0.30, earth) * (1.0 - smoothstep(0.62, 0.85, vivid))), 0.0, 1.0);
+    c = mix(c, c * c * (3.0 - 2.0 * c), 0.30);
+    return c * c;
+  }
+`;
+
 export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
 {
   const vectors = (count) => Array.from(
@@ -164,28 +190,7 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
         return uNear * uFar / (uFar - z * (uFar - uNear));
       }
 
-      // Filmic curve: keeps highlights from clipping and gives the darks some weight
-      vec3 film(vec3 x) {
-        x *= 0.88;
-        return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-      }
-
-      // Color grade, the last touch on the finished picture: shadows lean toward the blue of the
-      // sky and highlights toward the sun, and contrast goes up a little. Dirt and grass get duller and
-      // the sky richer, while paint, already vivid, is left alone so the targets stand out.
-      vec3 grade(vec3 c) {
-        c = sqrt(c); // About how bright it looks to the eye
-        c *= vec3(0.985, 1.0, 1.045); // Takes some yellow off the dry grass
-        float l = dot(c, vec3(0.30, 0.59, 0.11));
-        c += (1.0 - smoothstep(0.05, 0.55, l)) * vec3(-0.016, -0.002, 0.024);
-        c += smoothstep(0.50, 0.95, l) * vec3(0.016, 0.004, -0.014);
-        float hi = max(c.r, max(c.g, c.b)), lo = min(c.r, min(c.g, c.b));
-        float vivid = (hi - lo) / max(hi, 0.01);
-        float earth = smoothstep(0.02, 0.14, c.g - c.b); // Red plates stay out of this, even pale with haze
-        c = clamp(mix(vec3(l), c, 1.0 + mix(0.20, -0.30, earth) * (1.0 - smoothstep(0.62, 0.85, vivid))), 0.0, 1.0);
-        c = mix(c, c * c * (3.0 - 2.0 * c), 0.30);
-        return c * c;
-      }
+      ${TONE_GLSL}
 
       void main() {
         // The glass. Straight lines bow near the rim, as they do in any high power scope.

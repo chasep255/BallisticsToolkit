@@ -127,6 +127,13 @@ export class Landscape
     return this.terrain.heightAt(x, z);
   }
 
+  /** The land past the edges of the map, for a camera that leaves the bench. Made when first asked for. */
+  getSurroundings()
+  {
+    this.surroundings ??= this.terrain.createSurroundings(this.groundMaterial);
+    return this.surroundings;
+  }
+
   /** Per-frame work: wind in the grass, clouds, moving shadows */
   update(time, windGenerator)
   {
@@ -286,6 +293,7 @@ export class Landscape
     this.scene.remove(this.groundMesh, this.mountainMesh);
     this.groundMesh.geometry.dispose();
     this.mountainMesh.geometry.dispose();
+    this.surroundings?.geometry.dispose();
     this.groundMaterial.dispose();
     this.bermMaterial.dispose();
     this.mountainMaterial.dispose();

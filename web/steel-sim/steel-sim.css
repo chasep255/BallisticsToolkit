@@ -314,3 +314,303 @@
   }
 }
 
+
+/* A closer look at the last shot: the button for it, and the view that covers the canvas */
+.analyze-button,
+.analysis button {
+  font: 600 13px/1 system-ui, sans-serif;
+  color: #eef1f4;
+  background: rgba(24, 28, 33, 0.82);
+  border: 1px solid #4b535c;
+  border-radius: 6px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.analyze-button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 11px 16px;
+  white-space: nowrap;
+}
+
+/* Room for a thumb */
+@media (pointer: coarse) {
+  .analyze-button {
+    padding: 13px 16px;
+  }
+}
+
+.analyze-button:hover,
+.analysis button:hover {
+  background: #39414a;
+}
+
+.analyze-button[hidden],
+.analysis[hidden],
+.analysis-mark[hidden] {
+  display: none;
+}
+
+.analysis {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  container-type: size;
+  outline: none;
+  font: 13px/1.35 system-ui, sans-serif;
+  color: #eef1f4;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.analysis:active {
+  cursor: grabbing;
+}
+
+.analysis-card {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  max-width: calc(100% - 80px);
+  box-sizing: border-box;
+  padding: 10px 14px 12px;
+  background: rgba(15, 17, 19, 0.74);
+  border-radius: 8px;
+  pointer-events: none;
+}
+
+.analysis-title {
+  margin-bottom: 6px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.analysis-stats {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 2px 14px;
+  margin: 0;
+}
+
+.analysis-stats dt {
+  white-space: nowrap;
+  color: #a9b2bc;
+}
+
+.analysis-stats dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.analysis-wind {
+  display: grid;
+  grid-template-columns: auto repeat(3, 1fr) auto;
+  align-items: center;
+  column-gap: 4px;
+  margin-top: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.analysis-wind[hidden] {
+  display: none;
+}
+
+.analysis-wind span {
+  grid-row: 1 / 3;
+  padding-right: 8px;
+  color: #a9b2bc;
+}
+
+.analysis-wind div {
+  grid-column: 2 / 6;
+  height: 7px;
+  border-radius: 3px;
+}
+
+.analysis-wind i {
+  grid-row: 2;
+  font-size: 11px;
+  font-style: normal;
+}
+
+.analysis .analysis-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 44px;
+  height: 44px;
+  font-size: 17px;
+}
+
+.analysis-bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  max-width: 720px;
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: 8px 12px 10px;
+  background: rgba(15, 17, 19, 0.74);
+  border-radius: 8px;
+  cursor: default;
+}
+
+.analysis-bar input {
+  display: block;
+  width: 100%;
+  height: 28px;
+  margin: 0 0 4px;
+  accent-color: #e2512f;
+  cursor: pointer;
+}
+
+.analysis-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.analysis-row button {
+  min-height: 38px;
+  padding: 0 14px;
+}
+
+.analysis-row [data-do="play"] {
+  min-width: 68px;
+}
+
+.analysis-now {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.analysis-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* A dot at the place, and its name beside it */
+.analysis-mark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  text-indent: 12px;
+  margin-top: -8px;
+  text-shadow: 0 0 3px #000, 0 1px 2px #000, 0 0 6px #000;
+}
+
+.analysis-mark::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: -4px;
+  width: 6px;
+  height: 6px;
+  border: 1px solid #0f1113;
+  border-radius: 50%;
+  background: #eef1f4;
+}
+
+.analysis-mark.left {
+  margin-left: -100vw;
+  width: 100vw;
+  text-align: right;
+  text-indent: 0;
+  box-sizing: border-box;
+  padding-right: 12px;
+}
+
+.analysis-mark.left::before {
+  left: auto;
+  right: -4px;
+}
+
+.analysis-mark.tight {
+  box-sizing: border-box;
+  padding-left: 12px;
+  white-space: normal;
+  text-indent: 0;
+}
+
+.analysis-mark.main {
+  font-size: 14px;
+}
+
+.analysis-mark.wind {
+  color: #d3ecff;
+  text-indent: 6px;
+}
+
+.analysis-mark.wind.left {
+  text-indent: 0;
+  padding-right: 6px;
+}
+
+.analysis-mark.wind::before {
+  display: none;
+}
+
+.analysis [data-do="wind"][aria-pressed="true"] {
+  color: #bfe6ff;
+  border-color: #35b8ff;
+}
+
+.analysis-mark.main::before {
+  background: #e2512f;
+}
+
+/* Little room: a phone held upright, or the page on a phone outside full screen */
+@container (max-width: 560px) or (max-height: 420px) {
+  .analysis-card {
+    top: 8px;
+    left: 8px;
+    max-width: calc(100% - 68px);
+    padding: 7px 10px 8px;
+    font-size: 11.5px;
+    line-height: 1.3;
+  }
+
+  .analysis-title {
+    margin-bottom: 3px;
+    font-size: 13px;
+  }
+
+  .analysis-stats {
+    gap: 1px 10px;
+  }
+
+  .analysis .analysis-close {
+    top: 8px;
+    right: 8px;
+  }
+
+  .analysis-bar {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    padding: 4px 10px 8px;
+  }
+
+  .analysis-row {
+    gap: 6px;
+  }
+
+  .analysis-row button {
+    padding: 0 11px;
+  }
+
+  .analysis-now {
+    font-size: 12px;
+  }
+}

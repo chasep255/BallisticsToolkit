@@ -70,6 +70,7 @@ const PLANTS = {
   }
 };
 
+const ROUND_VIEW = 0.6; // rad, how wide a view the free camera's plants are picked for
 const GUST_TILE = 130; // Meters the noise covers once; gusts come out about 23 m across
 const GUST_BLUR = 3; // Mip level of the noise. Its fine detail would flicker as it is carried past.
 
@@ -320,6 +321,56 @@ class PlantField
         count++;
       }
     }
+    this.show(count);
+  }
+
+  /** Collect the plants on every side of a camera that can look any way, the same ones in the same places */
+  gatherRound(camera)
+  {
+    this.mesh.visible = this.density > 0;
+    if (!this.mesh.visible) return;
+    this.lastView = null; // The scope has to gather its own again
+    const kind = this.kind,
+      p = camera.position;
+    const above = p.y - this.terrain.heightAt(p.x, p.z);
+    const fullRange = kind.fullRange / ROUND_VIEW,
+      farthest = kind.height / (kind.minAngle * ROUND_VIEW);
+    let count = 0;
+    for (let level = 0; fullRange * 2 ** (level - 1) < farthest; level++)
+    {
+      const step = kind.spacing / Math.sqrt(this.density) * 2 ** level,
+        across = step * 0.72;
+      const inner = level === 0 ? 0 : fullRange * 2 ** (level - 1),
+        outer = Math.min(farthest, fullRange * 2 ** level);
+      for (let row = Math.ceil((-p.z - outer) / step); row * step < outer - p.z; row++)
+      {
+        const z = -row * step;
+        const reach = Math.sqrt(Math.max(0, outer * outer - (z - p.z) ** 2));
+        for (let i = Math.ceil((p.x - reach) / across); i * across < p.x + reach && count < this.max; i++)
+        {
+          const d = Math.hypot(i * across - p.x, z - p.z);
+          if (d < inner) continue;
+          const fade = Math.min(1, (farthest - Math.hypot(d, above)) / (farthest * 0.3));
+          if (fade <= 0) continue;
+          const r = hash2(i * 3 + level, row * 5 + 1);
+          if (r > 1 - 0.75 * Math.max(0, d / (fullRange * 2 ** (level - 1)) - 1)) continue;
+          const r2 = hash2(i * 7 + 2, row * 3 + level);
+          const x = (i + (r2 - 0.5) * 0.9) * across;
+          if ((this.name === 'brush' && Math.abs(x) < 34 + r * 6) || !Terrain.covers(x, z)) continue;
+          const o = count * 4;
+          this.data[o] = x;
+          this.data[o + 1] = z + (r - 0.5) * step * 0.9;
+          this.data[o + 2] = r2 * 6.283 + level * 10;
+          this.data[o + 3] = fade * (1 + Math.min(level, 4) * 0.10);
+          count++;
+        }
+      }
+    }
+    this.show(count);
+  }
+
+  show(count)
+  {
     this.mesh.geometry.instanceCount = count;
     this.attribute.clearUpdateRanges();
     this.attribute.addUpdateRange(0, count * 4);
@@ -666,6 +717,12 @@ export class Vegetation
     else delete material.defines.HARD_EDGES;
     material.alphaToCoverage = !hard;
     material.needsUpdate = true;
+  }
+
+  /** The same for a camera near the ground that can look any way */
+  prepareRound(camera)
+  {
+    for (const field of this.fields) field.gatherRound(camera);
   }
 
   /** Gather the grass a camera can see just before it draws */

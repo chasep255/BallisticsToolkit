@@ -72,6 +72,7 @@ Client-side web-based ballistics calculator and simulation suite for long-range 
 - **Impact Detection** - Spatial binning system for efficient collision detection. Accurate hit/miss detection with visual feedback (HUD shows impact status).
 - **Wind & Environment** - Hilly 3D range with varied berms, and grass and trees that bend in the wind. Selectable wind markers (cloth-simulated wind socks or flags) along the range driven by the same curl‑noise wind field used for the f-class sim. Brown ground dust when you miss. Hits on steel spray lead along the plate, knock off paint, and kick up dirt under the target.
 - **Scope & HUD** - One large rifle scope with pointer lock: click it to enter, move mouse to aim, wheel or `+`/`-` to zoom (4×–40×), click to fire, `Esc` to exit. A red ring lights around the eyepiece while aiming. The page rearranges for phones held upright. MRAD or MOA scope type selection with matching reticle ticks and dial units. A readout card shows the dial settings and hits, next to an on-screen turret dial.
+- **Shot Analysis** - Press `A` or **Analyze shot** after a shot to freeze the range at the moment of impact, look around it from any side, and follow the bullet along its path, with arrows for the wind over the whole range. Shows speed, energy, time of flight, drop, wind drift, and how far from the crosshair it struck.
 - **Mirage/Optical Effects** - Optional heat mirage simulation that moves with the wind, letting you read wind speed and direction through the shimmer. A visible bullet trace shows the flight path. Includes depth-of-field blur based on focus distance, and slight bending and color fringing toward the edge of the scope. Refocus with `F` key or right-click (desktop) or long-press (mobile).
 - **Graphics Levels** - Auto, High, Medium, or Low. Auto steps down by itself on slower machines; ballistics never change.
 - **Audio Feedback** - Shot sounds play immediately; the bullet's sonic crack rolls away downrange, and hits on steel, dirt, wood, or animals each have their own sound and arrive late, quieter, and duller with distance. Bigger plates sound deeper and longer, the crack follows the bullet's size and speed, and ricochets off steel whine.
@@ -154,7 +155,7 @@ Visit the [Steel Target Simulator](https://www.ballisticstoolkit.com/steel-sim/s
 
 1. **Bullet Setup** - BC, muzzle velocity, diameter, weight, twist rate, MV variation, rifle accuracy
 2. **Environment** - Wind preset selection, optional mirage effects
-3. **Controls** - Click scope to enter, mouse to aim, click to fire, Esc to exit
+3. **Controls** - Click scope to enter, mouse to aim, click to fire, A to analyze the last shot, Esc to exit
 4. **Targets** - Steel plates from 50 to 1760 yards, including Texas stars and other reactive targets
 5. **Graphics** - Leave on Auto, or pick High, Medium, or Low
 

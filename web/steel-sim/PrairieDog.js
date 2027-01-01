@@ -485,6 +485,29 @@ export class PrairieDogFactory
     }
   }
 
+  /** Move the ones drawn from the plain model over to the furry one, until the next refresh() */
+  static showDetail()
+  {
+    const near = PrairieDogFactory.nearMesh,
+      far = PrairieDogFactory.farMesh;
+    if (!far || far.count === 0) return;
+    const matrix = new THREE.Matrix4(),
+      tint = new THREE.Color();
+    for (let i = 0; i < far.count; i++)
+    {
+      far.getMatrixAt(i, matrix);
+      near.setMatrixAt(near.count, matrix);
+      far.getColorAt(i, tint);
+      near.setColorAt(near.count, tint);
+      const cut = far.geometry.attributes.dogCut;
+      near.geometry.attributes.dogCut.setXY(near.count++, cut.getX(i), cut.getY(i));
+    }
+    far.count = 0;
+    far.visible = false;
+    near.visible = true;
+    near.instanceMatrix.needsUpdate = near.instanceColor.needsUpdate = near.geometry.attributes.dogCut.needsUpdate = true;
+  }
+
   /**
    * Build every mound as one mesh, in the same dirt as the berms. Each is a heap of dug-out soil
    * around a dark hole, thrown mostly to one side. Call again if the prairie dogs are moved.

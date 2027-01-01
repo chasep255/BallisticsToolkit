@@ -57,6 +57,7 @@ export class Shot
     this.cleanBc = this.bulletParams.bc; // Before it hit anything
     this.spin = this.bulletParams.spinRate || 0; // rad/s from the rifling, kept when it tumbles
     this.told = false; // The HUD already has its result
+    this.record = null; // ShotRecord it writes its path to
     this.hush = null; // 'all' or 'soft': later hits that would sound like an echo of the first
 
     this.speedOfSound = this.atmosphere.getSpeedOfSound();
@@ -146,7 +147,9 @@ export class Shot
       const state = point.getState();
       const position = state.getPosition(),
         velocity = state.getVelocity();
-      const mach = velocity.magnitude() / this.speedOfSound;
+      const speed = velocity.magnitude();
+      const mach = speed / this.speedOfSound;
+      this.record?.addPoint(this, this.traceTime, position, speed);
       if (mach < 1 && !this.subsonic)
       {
         this.subsonic = {

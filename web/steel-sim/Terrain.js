@@ -23,6 +23,7 @@ const ROW_START = 12.0;
 const ROW_STEP = 1.2; // Spacing of the first row
 const ROW_GROWTH = 0.0045; // Extra spacing per meter of distance
 const HALF_WIDTH = 60.0; // Half width at the first row
+const EDGE_BLEND = 90; // m over which the edge of the map turns into open country
 const HALF_WIDTH_GROWTH = 0.235; // tan of a little more than the widest view
 const COL_WARP = 2.0; // Packs columns toward the middle
 const COL_WARP_SINH = Math.sinh(COL_WARP);
@@ -753,6 +754,112 @@ export class Terrain
       });
     };
     return mesh;
+  }
+
+  /**
+   * Plain land on both sides and behind the bench. Nothing seen from the bench reaches it, so only a camera
+   * that leaves the bench needs it.
+   */
+  createSurroundings(material)
+  {
+    const REACH = 3200, // m
+      STRIPS = 22;
+    const positions = [],
+      uvs = [],
+      index = [];
+    // The ground there looks like the nearest part of the map in a mirror, squeezed more the farther out it is
+    const mirror = (away, room) => room * (1 - Math.exp(-away / room));
+    const colAt = (x, z) => (Math.asinh(x / Terrain.halfWidthAt(z) * COL_WARP_SINH) / COL_WARP + 1) * 0.5 * (COLS - 1);
+    const rowAt = z => Math.log(1 + ROW_GROWTH * (ROW_START - z) / ROW_STEP) / ROW_GROWTH;
+    const add = (x, z, away) =>
+    {
+      const half = Terrain.halfWidthAt(z),
+        beside = Math.max(0, Math.abs(x) - half);
+      const col = beside > 0 ? colAt(Math.sign(x) * (half - mirror(beside, half * 0.8)), z) : colAt(x, z),
+        last = Terrain.rowZ(ROWS - 1);
+      const row = rowAt(z > ROW_START ? ROW_START - mirror(z - ROW_START, 40) : z < last ? last + mirror(last - z, 400) : z);
+      positions.push(x, this.surroundingHeight(x, z, away), z);
+      uvs.push((col + 0.5) / COLS, (row + 0.5) / ROWS);
+    };
+    /** Sew rows of points together, `wide` to a row */
+    const sew = (first, wide, flip) =>
+    {
+      for (let i = first; i + wide < positions.length / 3; i++)
+      {
+        if ((i - first) % wide === wide - 1) continue;
+        const a = i,
+          b = i + 1,
+          d = i + wide,
+          e = d + 1;
+        if (flip) index.push(a, d, b, b, d, e);
+        else index.push(a, b, d, b, e, d);
+      }
+    };
+    for (const side of [-1, 1])
+    {
+      const first = positions.length / 3;
+      for (let row = 0; row < ROWS; row++)
+      {
+        const z = Terrain.rowZ(row);
+        for (let k = 0; k <= STRIPS; k++)
+        {
+          const away = REACH * (k / STRIPS) ** 2.5;
+          add(side * (Terrain.halfWidthAt(z) + away), z, away);
+        }
+      }
+      sew(first, STRIPS + 1, side < 0);
+    }
+    const first = positions.length / 3;
+    const across = []; // Along the first row, then on past both ends of it
+    for (let k = STRIPS; k > 0; k--) across.push(-HALF_WIDTH - REACH * (k / STRIPS) ** 2.5);
+    for (let col = 0; col < COLS; col++) across.push(Terrain.colX(col, ROW_START));
+    for (let k = 1; k <= STRIPS; k++) across.push(HALF_WIDTH + REACH * (k / STRIPS) ** 2.5);
+    for (let k = STRIPS; k >= 0; k--)
+    {
+      const back = REACH * (k / STRIPS) ** 2.5;
+      for (const x of across) add(x, ROW_START + back, Math.max(back, Math.abs(x) - HALF_WIDTH));
+    }
+    sew(first, across.length, false);
+
+    // Under the mountains and out past both sides of them
+    const end = Terrain.rowZ(ROWS - 1),
+      under = positions.length / 3;
+    for (let k = 0; k <= 12; k++)
+    {
+      const beyond = 9200 * (k / 12) ** 2;
+      for (let i = -STRIPS; i <= STRIPS; i++)
+      {
+        const x = Math.sign(i) * 9000 * Math.abs(i / STRIPS) ** 1.6;
+        add(x, end - beyond, 0);
+        const level = THREE.MathUtils.smoothstep(beyond, 0, 1000);
+        const at = positions.length - 2;
+        positions[at] = this.surroundingHeight(x, end) * (1 - level) + 12 * level - 4;
+      }
+    }
+    sew(under, 2 * STRIPS + 1, true);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geometry.setIndex(index);
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    mesh.name = 'Surroundings';
+    mesh.raycast = () =>
+    {};
+    return mesh;
+  }
+
+  /** Height past the edge of the map, which eases over into the natural land */
+  surroundingHeight(x, z, away = Math.max(0, Math.abs(x) - Terrain.halfWidthAt(z)))
+  {
+    const k = THREE.MathUtils.smoothstep(away, 0, EDGE_BLEND);
+    return this.heightAt(x, z) * (1 - k) + (k > 0 ? this.naturalHeight(x, z) * k : 0);
+  }
+
+  /** Whether the map covers this place */
+  static covers(x, z)
+  {
+    return z < ROW_START && Math.abs(x) < Terrain.halfWidthAt(z);
   }
 
   static meshIndex(step)

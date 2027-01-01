@@ -104,8 +104,15 @@ export class RackShadows
     });
   }
 
+  /** Redraw them all now, after things were moved around */
+  redraw()
+  {
+    for (const tile of this.tiles) tile.dirty = true;
+    this.update(Infinity);
+  }
+
   /** Redraw the tiles whose rack has a moving plate */
-  update()
+  update(budget = MAX_TILES_PER_FRAME)
   {
     if (!this.enabled) return;
     const renderer = this.renderer;
@@ -114,7 +121,6 @@ export class RackShadows
     let oldTarget, oldAutoClear, oldFog, oldEnvironment;
     // Take turns when several racks are moving at once. A tile stays dirty until it has been
     // drawn, so the resting shadow is always left in place.
-    let budget = MAX_TILES_PER_FRAME;
     for (let k = 0; k < this.tiles.length; k++)
     {
       const i = (this.next + k) % this.tiles.length;
