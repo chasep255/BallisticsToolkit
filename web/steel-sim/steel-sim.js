@@ -1076,18 +1076,8 @@ class SteelSimulator
     window.addEventListener('resize', this.boundHandlers.onWindowResize);
 
     // Fullscreen change needs delayed resize to let layout update
-    this.boundHandlers.onFullscreenChange = async () =>
+    this.boundHandlers.onFullscreenChange = () =>
     {
-      // Lock orientation when entering fullscreen
-      if (document.fullscreenElement)
-      {
-        await lockOrientationLandscape();
-      }
-      else
-      {
-        unlockOrientation();
-      }
-
       // Wait for layout to update before resizing
       requestAnimationFrame(() =>
       {
@@ -3381,70 +3371,6 @@ function setupUI()
 }
 
 /**
- * Lock screen orientation to landscape
- */
-async function lockOrientationLandscape()
-{
-  try
-  {
-    if (screen.orientation && screen.orientation.lock)
-    {
-      await screen.orientation.lock('landscape');
-    }
-    else if (screen.lockOrientation)
-    {
-      // Legacy API
-      screen.lockOrientation('landscape');
-    }
-    else if (screen.mozLockOrientation)
-    {
-      // Firefox legacy
-      screen.mozLockOrientation('landscape');
-    }
-    else if (screen.msLockOrientation)
-    {
-      // IE/Edge legacy
-      screen.msLockOrientation('landscape');
-    }
-  }
-  catch (err)
-  {
-    // Orientation lock may fail (e.g., user gesture required, not supported)
-    // This is expected on some browsers/devices - silently ignore
-  }
-}
-
-/**
- * Unlock screen orientation
- */
-function unlockOrientation()
-{
-  try
-  {
-    if (screen.orientation && screen.orientation.unlock)
-    {
-      screen.orientation.unlock();
-    }
-    else if (screen.unlockOrientation)
-    {
-      screen.unlockOrientation();
-    }
-    else if (screen.mozUnlockOrientation)
-    {
-      screen.mozUnlockOrientation();
-    }
-    else if (screen.msUnlockOrientation)
-    {
-      screen.msUnlockOrientation();
-    }
-  }
-  catch (err)
-  {
-    console.warn('Could not unlock orientation:', err);
-  }
-}
-
-/**
  * Toggle fullscreen mode for the canvas container
  */
 async function toggleFullscreen()
@@ -3468,9 +3394,6 @@ async function toggleFullscreen()
       {
         await canvasContainer.msRequestFullscreen(); // IE/Edge
       }
-
-      // Lock orientation to landscape after entering fullscreen
-      await lockOrientationLandscape();
     }
     catch (err)
     {
@@ -3479,9 +3402,6 @@ async function toggleFullscreen()
   }
   else
   {
-    // Unlock orientation before exiting fullscreen
-    unlockOrientation();
-
     // Exit fullscreen
     if (document.exitFullscreen)
     {
@@ -3560,34 +3480,6 @@ document.addEventListener('DOMContentLoaded', async () =>
 
     // Setup UI
     setupUI();
-
-    // Attach auto-save listeners to all settings inputs
-
-
-    // Try to lock orientation to landscape (may require user gesture on some browsers)
-    // Also try on first user interaction since many browsers require a gesture
-    let orientationLockAttempted = false;
-    const tryLockOrientation = async () =>
-    {
-      if (!orientationLockAttempted)
-      {
-        orientationLockAttempted = true;
-        await lockOrientationLandscape();
-      }
-    };
-
-    // Try immediately (may fail without user gesture)
-    await lockOrientationLandscape();
-
-    // Also try on first click/touch (user gesture required on some browsers)
-    document.addEventListener('click', tryLockOrientation,
-    {
-      once: true
-    });
-    document.addEventListener('touchstart', tryLockOrientation,
-    {
-      once: true
-    });
 
     // Enable start button now that resources are loaded
     loadingBar.hide();
