@@ -105,7 +105,8 @@ import
 {
   Config,
   initConfig,
-  DEFAULT_PARAMS
+  DEFAULT_PARAMS,
+  LOAD_PRESETS
 }
 from './config.js';
 import
@@ -236,48 +237,28 @@ async function initializeResources()
 
 // ===== STEEL SIMULATOR CLASS =====
 
+// Settings that decide how the bullet flies and where the rifle is zeroed
+const FLIGHT_KEYS = ['mv_mps', 'bc', 'dragFunction', 'diameter_m', 'weight_kg', 'length_m', 'twist_mPerTurn', 'zeroDistance_m', 'scopeHeight_m'];
+const SETTING_KEYS = [...FLIGHT_KEYS, 'mvSd_mps', 'rifleAccuracy_rad', 'windPreset', 'windMarker', 'scopeType', 'recoilPreset', 'graphics',
+  'hogsEnabled', 'prairieDogsEnabled', 'zombiesEnabled', 'opticalEffectsEnabled', 'rangeFinderEnabled', 'bdcEnabled', 'flyWithBulletEnabled'
+];
+
 class SteelSimulator
 {
   constructor(canvas, params = {})
   {
-    // Canvas and parameters
     this.canvas = canvas;
-    this.params = params;
 
-    // Require all params to be in SI units (no defaults allowed)
-    if (params.mv_mps === undefined || params.diameter_m === undefined || params.weight_kg === undefined ||
-      params.length_m === undefined || params.twist_mPerTurn === undefined || params.mvSd_mps === undefined ||
-      params.rifleAccuracy_rad === undefined || params.bc === undefined || params.dragFunction === undefined ||
-      params.windPreset === undefined || params.zeroDistance_m === undefined || params.scopeHeight_m === undefined ||
-      params.opticalEffectsEnabled === undefined || params.rangeFinderEnabled === undefined || params.bdcEnabled === undefined ||
-      params.flyWithBulletEnabled === undefined || params.scopeType === undefined || params.recoilPreset === undefined)
+    // Every setting from getGameParams(), in SI units. No defaults here.
+    for (const key of SETTING_KEYS)
     {
-      throw new Error('Constructor requires all SI unit parameters (mv_mps, diameter_m, weight_kg, length_m, twist_mPerTurn, mvSd_mps, rifleAccuracy_rad, bc, dragFunction, windPreset, zeroDistance_m, scopeHeight_m, opticalEffectsEnabled, rangeFinderEnabled, bdcEnabled, flyWithBulletEnabled, scopeType, recoilPreset). Use getGameParams() to convert from frontend inputs.');
+      if (params[key] === undefined) throw new Error(`Missing setting ${key}. Use getGameParams() to read them from the menu.`);
+      this[key] = params[key];
     }
 
-    // Store all params (all must be in SI units, no defaults)
-    this.mv_mps = params.mv_mps;
-    this.bc = params.bc;
-    this.dragFunction = params.dragFunction;
-    this.diameter_m = params.diameter_m;
-    this.weight_kg = params.weight_kg;
-    this.length_m = params.length_m;
-    this.twist_mPerTurn = params.twist_mPerTurn;
-    this.mvSd_mps = params.mvSd_mps;
-    this.rifleAccuracy_rad = params.rifleAccuracy_rad;
-    this.windPreset = params.windPreset;
-    this.zeroDistance_m = params.zeroDistance_m;
-    this.scopeHeight_m = params.scopeHeight_m;
-    this.opticalEffectsEnabled = params.opticalEffectsEnabled;
-    this.rangeFinderEnabled = params.rangeFinderEnabled;
-    this.bdcEnabled = params.bdcEnabled;
-    this.flyWithBulletEnabled = params.flyWithBulletEnabled;
-    this.scopeType = params.scopeType;
-    this.recoilPreset = params.recoilPreset;
-
     // Downrange wind markers: classic flags or more-3D wind socks
-    this.windMarker = params.windMarker || 'socks';
     this.markerFactory = this.windMarker === 'socks' ? WindSockFactory : WindFlagFactory;
+    this.markerColliders = [];
 
     this.flyCamShot = null;
     this.flyCamHoldUntilMs = null; // After impact, hold cam for a moment before exiting
@@ -382,7 +363,7 @@ class SteelSimulator
 
       // Setup ballistics (computes rifle zero)
       await loadingBar.step(0.02, 'Zeroing the rifle');
-      await this.setupBallistics();
+      this.setupBallistics();
 
       // Setup scene (will load textures after renderer is available)
       await this.setupScene();
@@ -488,14 +469,7 @@ class SteelSimulator
     ZombieFactory.dispose();
 
     // Clean up BTK objects
-    if (this.rifleZero)
-    {
-      if (this.rifleZero.bullet) this.rifleZero.bullet.delete();
-      if (this.rifleZero.atmosphere) this.rifleZero.atmosphere.delete();
-      if (this.rifleZero.zeroedVelocity) this.rifleZero.zeroedVelocity.delete();
-      if (this.rifleZero.zeroedBullet) this.rifleZero.zeroedBullet.delete();
-      this.rifleZero = null;
-    }
+    this.disposeRifleZero();
     if (this.windGenerator)
     {
       this.windGenerator.delete();
@@ -557,7 +531,14 @@ class SteelSimulator
 
   // ===== BALLISTICS SETUP =====
 
-  async setupBallistics()
+  disposeRifleZero()
+  {
+    if (!this.rifleZero) return;
+    for (const key of ['bullet', 'atmosphere', 'zeroedVelocity', 'zeroedBullet']) this.rifleZero[key]?.delete();
+    this.rifleZero = null;
+  }
+
+  setupBallistics()
   {
     const btk = this.btk;
     if (!btk) throw new Error('BTK module not loaded');
@@ -724,7 +705,7 @@ class SteelSimulator
   {
     // Check for debug mode once at the start
     const urlParams = new URLSearchParams(window.location.search);
-    const debugMode = urlParams.get('debug') === '1';
+    const debugMode = this.debugMode = urlParams.get('debug') === '1';
 
     await loadingBar.step(0.05, 'Checking the graphics card');
 
@@ -732,7 +713,7 @@ class SteelSimulator
     this.scene = new THREE.Scene();
 
     // How much work the graphics do. Changes nothing about the shooting.
-    this.quality = new QualityManager(document.getElementById('quality')?.value || DEFAULT_PARAMS.quality, (level) => this.applyQuality(level));
+    this.quality = new QualityManager(this.graphics, (level) => this.applyQuality(level));
 
     // Setup composition renderer
     this.compositionRenderer = new CompositionRenderer(
@@ -768,15 +749,6 @@ class SteelSimulator
     this.createFlyCamBullet();
 
     await loadingBar.step(0.34, 'Putting up wind flags');
-    // Create prairie dog hunting targets (uses pre-loaded model) - only if enabled
-    const prairieDogsCheckbox = document.getElementById('prairieDogs');
-    this.prairieDogsEnabled = prairieDogsCheckbox ? prairieDogsCheckbox.checked : true;
-    if (this.prairieDogsEnabled)
-    {
-      PrairieDogFactory.setFur(this.quality.level.fur);
-      this.landscape.createPrairieDogs();
-    }
-
     // Initialize impact mark factory for bullet holes
     ImpactMarkFactory.init(this.scene);
 
@@ -852,69 +824,10 @@ class SteelSimulator
     await loadingBar.step(0.52);
     this.setupImpactDetector();
 
-    // Initialize wild boar factory (uses pre-loaded model) - must be after impactDetector is created
-    // Only create boars if enabled
-    const hogsCheckbox = document.getElementById('hogs');
-    this.hogsEnabled = hogsCheckbox ? hogsCheckbox.checked : true;
-    if (this.hogsEnabled)
-    {
-      const boarModel = this.modelManager.getModel('wild_boar');
-      if (boarModel)
-      {
-        BoarFactory.groundAt = (x, z) => this.landscape.getHeightAt(x, z);
-        BoarFactory.setFur(this.quality.level.fur);
-        BoarFactory.init(this.scene, Config.BOAR_CONFIG, boarModel, this.impactDetector, this.landscape.uniforms);
-
-        // Create boars that spawn at random locations and do random walk
-        const boarCount = Config.BOAR_CONFIG.count || 3;
-        for (let i = 0; i < boarCount; i++)
-        {
-          const boar = BoarFactory.create(); // No path provided = random spawn and random walk
-          if (!boar)
-          {
-            console.warn(`[SteelSimulator] Failed to create boar ${i + 1}/${boarCount}`);
-          }
-        }
-
-        // Create debug boar at 75 yards, offset to the left (static, rotatable) - only in debug mode
-        if (debugMode)
-        {
-          const btk = window.btk;
-          const debugZ = -btk.Conversions.yardsToMeters(75); // 75 yards downrange
-          const debugX = -10; // 10 meters to the left
-          const debugPath = [
-            {
-              x: debugX,
-              z: debugZ
-            },
-            {
-              x: debugX,
-              z: debugZ
-            } // Same point so it doesn't move
-          ];
-          this.debugBoar = BoarFactory.create(debugPath);
-          if (this.debugBoar)
-          {
-            this.debugBoar.isDebugBoar = true; // Mark as debug boar
-            this.debugBoar.speed = 0; // Make it static
-            this.debugBoar.randomWalk = false; // Disable random walk
-          }
-        }
-      }
-    }
-
-    // Zombies come up downrange and walk at the shooter
-    this.zombiesEnabled = document.getElementById('zombies')?.checked ?? false;
-    if (this.zombiesEnabled)
-    {
-      const zombieModel = this.modelManager.getModel('zombie');
-      if (zombieModel)
-      {
-        ZombieFactory.groundAt = (x, z) => this.landscape.getHeightAt(x, z);
-        ZombieFactory.setDetail(this.quality.level.fur);
-        ZombieFactory.init(this.scene, zombieModel, this.impactDetector, this.landscape.uniforms);
-      }
-    }
+    // Things to hunt. They need the impact detector.
+    if (this.prairieDogsEnabled) this.createPrairieDogs();
+    if (this.hogsEnabled) this.createHogs();
+    if (this.zombiesEnabled) this.createZombies();
 
     // Create debug cubes at 1000 yards for reticle scale verification (always in debug mode, regardless of hunting)
     if (debugMode)
@@ -1337,39 +1250,159 @@ class SteelSimulator
     }
 
     // Register wind marker poles
-    this.markerFactory.registerWithImpactDetector(this.impactDetector);
-
-    // Register prairie dog hunting targets
-    const prairieDogs = PrairieDogFactory.getAll();
-    if (prairieDogs.length > 0)
-    {
-      for (const prairieDog of prairieDogs)
-      {
-        // The index says which one was hit
-        prairieDog.objectId = this.impactDetector.addMeshFromGeometry(PrairieDogFactory.hitShell(prairieDog),
-        {
-          type: 'prairieDog',
-          index: prairieDog.instanceIndex
-        });
-      }
-
-      // Store impactDetector reference for respawn re-enabling
-      PrairieDogFactory.impactDetector = this.impactDetector;
-
-      // Disable colliders for prairie dogs that start lowered
-      for (const prairieDog of prairieDogs)
-      {
-        if (!prairieDog.isRaised() && prairieDog.objectId >= 0)
-        {
-          this.impactDetector.setColliderEnabled(prairieDog.objectId, false);
-        }
-      }
-    }
+    this.markerColliders = this.markerFactory.registerWithImpactDetector(this.impactDetector);
 
     const signs = RangeSignFactory.getAll();
     const flags = this.markerFactory.getAll();
-    console.log(`[SteelSim] ImpactDetector initialized with ${targets.length} steel targets, ${racks.length} racks, ${signs.length} signs, ${flags.length} flags, ${prairieDogs.length} prairie dogs`);
+    console.log(`[SteelSim] ImpactDetector initialized with ${targets.length} steel targets, ${racks.length} racks, ${signs.length} signs, ${flags.length} flags`);
     console.log('[SteelSim] ImpactDetector stats:', this.impactDetector.getStats());
+  }
+
+  // ===== THINGS TO HUNT =====
+
+  createPrairieDogs()
+  {
+    PrairieDogFactory.setFur(this.quality.level.fur);
+    this.landscape.createPrairieDogs();
+
+    PrairieDogFactory.impactDetector = this.impactDetector; // To switch them on and off as they come and go
+    for (const prairieDog of PrairieDogFactory.getAll())
+    {
+      // The index says which one was hit
+      prairieDog.objectId = this.impactDetector.addMeshFromGeometry(PrairieDogFactory.hitShell(prairieDog),
+      {
+        type: 'prairieDog',
+        index: prairieDog.instanceIndex
+      });
+      if (!prairieDog.isRaised() && prairieDog.objectId >= 0) this.impactDetector.setColliderEnabled(prairieDog.objectId, false);
+    }
+  }
+
+  createHogs()
+  {
+    const boarModel = this.modelManager.getModel('wild_boar');
+    if (!boarModel) return;
+    BoarFactory.groundAt = (x, z) => this.landscape.getHeightAt(x, z);
+    BoarFactory.setFur(this.quality.level.fur);
+    BoarFactory.init(this.scene, Config.BOAR_CONFIG, boarModel, this.impactDetector, this.landscape.uniforms);
+
+    // Create boars that spawn at random locations and do random walk
+    const boarCount = Config.BOAR_CONFIG.count || 3;
+    for (let i = 0; i < boarCount; i++)
+    {
+      const boar = BoarFactory.create(); // No path provided = random spawn and random walk
+      if (!boar)
+      {
+        console.warn(`[SteelSimulator] Failed to create boar ${i + 1}/${boarCount}`);
+      }
+    }
+
+    // Create debug boar at 75 yards, offset to the left (static, rotatable) - only in debug mode
+    if (this.debugMode)
+    {
+      const btk = window.btk;
+      const debugZ = -btk.Conversions.yardsToMeters(75); // 75 yards downrange
+      const debugX = -10; // 10 meters to the left
+      const debugPath = [
+        {
+          x: debugX,
+          z: debugZ
+        },
+        {
+          x: debugX,
+          z: debugZ
+        } // Same point so it doesn't move
+      ];
+      this.debugBoar = BoarFactory.create(debugPath);
+      if (this.debugBoar)
+      {
+        this.debugBoar.isDebugBoar = true; // Mark as debug boar
+        this.debugBoar.speed = 0; // Make it static
+        this.debugBoar.randomWalk = false; // Disable random walk
+      }
+    }
+  }
+
+  /** Zombies come up downrange and walk at the shooter */
+  createZombies()
+  {
+    const zombieModel = this.modelManager.getModel('zombie');
+    if (!zombieModel) return;
+    ZombieFactory.groundAt = (x, z) => this.landscape.getHeightAt(x, z);
+    ZombieFactory.setDetail(this.quality.level.fur);
+    ZombieFactory.init(this.scene, zombieModel, this.impactDetector, this.landscape.uniforms);
+  }
+
+  // ===== SETTINGS WHILE RUNNING =====
+
+  /**
+   * Change settings on the go. Only touches what differs from now.
+   * @param {Object} params - From getGameParams(), or some of it
+   */
+  applySettings(params)
+  {
+    const changed = new Set(SETTING_KEYS.filter(key => params[key] !== undefined && params[key] !== this[key]));
+    for (const key of changed) this[key] = params[key];
+
+    if (changed.has('graphics')) this.quality.choose(this.graphics);
+    if (changed.has('windPreset')) this.changeWind();
+    if (changed.has('windMarker')) this.changeWindMarkers();
+    if (changed.has('prairieDogsEnabled'))
+    {
+      if (this.prairieDogsEnabled) this.createPrairieDogs();
+      else this.landscape.removePrairieDogs();
+    }
+    if (changed.has('hogsEnabled'))
+    {
+      if (this.hogsEnabled) this.createHogs();
+      else
+      {
+        BoarFactory.dispose();
+        this.debugBoar = null;
+      }
+    }
+    if (changed.has('zombiesEnabled'))
+    {
+      if (this.zombiesEnabled) this.createZombies();
+      else ZombieFactory.dispose();
+    }
+    if (changed.has('opticalEffectsEnabled')) this.scope.setOpticalEffectsEnabled(this.opticalEffectsEnabled);
+    if (changed.has('rangeFinderEnabled')) this.scope.setRangeFinderEnabled(this.rangeFinderEnabled);
+    if (changed.has('bdcEnabled')) this.scope.setBdcEnabled(this.bdcEnabled);
+    if (changed.has('recoilPreset')) this.scope.setRecoilPreset(this.recoilPreset);
+    if (changed.has('flyWithBulletEnabled') && !this.flyWithBulletEnabled && this.flyCamShot) this.endFlyCam();
+    if (changed.has('scopeType'))
+    {
+      this.scope.setScopeType(this.scopeType);
+      this.updateHudDial();
+    }
+    if (FLIGHT_KEYS.some(key => changed.has(key)))
+    {
+      // Bullets already in the air fly on with their own numbers
+      this.disposeRifleZero();
+      this.setupBallistics();
+      this.scope.setBallisticsTable(this.ballisticsTable);
+      this.prepareCrack();
+    }
+  }
+
+  changeWind()
+  {
+    const old = this.windGenerator;
+    this.setupWindGenerator();
+    this.windGenerator.advanceTime(this.timeManager.getElapsedTime());
+    this.scope.setWindGenerator(this.windGenerator);
+    for (const shot of ShotFactory.getShots()) shot.windGenerator = this.windGenerator;
+    old.delete();
+  }
+
+  changeWindMarkers()
+  {
+    for (const handle of this.markerColliders) this.impactDetector.removeCollider(handle);
+    this.markerFactory.deleteAll();
+    this.markerFactory = this.windMarker === 'socks' ? WindSockFactory : WindFlagFactory;
+    this.createWindFlags();
+    this.markerColliders = this.markerFactory.registerWithImpactDetector(this.impactDetector);
   }
 
   // ===== EVENT HANDLERS =====
@@ -2746,66 +2779,70 @@ function showError(message)
   }
 }
 
+/** What the Ballistics half of the menu says, in SI units */
+function getBallisticsParams()
+{
+  const
+  {
+    Conversions
+  } = window.btk;
+  const number = id => parseFloat(document.getElementById(id).value);
+  const bc = number('bc');
+  if (!Number.isFinite(bc) || bc <= 0) throw new Error('BC must be greater than zero');
+  return {
+    mv_mps: Conversions.fpsToMps(number('mv')),
+    bc,
+    dragFunction: document.getElementById('dragFunction').value,
+    diameter_m: Conversions.inchesToMeters(number('diameter')),
+    weight_kg: Conversions.grainsToKg(number('weight')),
+    length_m: Conversions.inchesToMeters(number('length')),
+    twist_mPerTurn: Conversions.inchesToMeters(number('twist') || 0),
+    mvSd_mps: Conversions.fpsToMps(number('mvSd') || 0),
+    rifleAccuracy_rad: Conversions.moaToRadians(number('rifleAccuracy') || 0),
+    zeroDistance_m: Conversions.yardsToMeters(number('zeroDistance')),
+    scopeHeight_m: Conversions.inchesToMeters(number('scopeHeight'))
+  };
+}
+
+/** What the Gameplay half of the menu says */
+function getGameplayParams()
+{
+  const value = id => document.getElementById(id).value;
+  const checked = id => document.getElementById(id).checked;
+  return {
+    windPreset: value('windPreset'),
+    windMarker: value('windMarker'),
+    scopeType: value('scopeType'),
+    recoilPreset: value('recoilPreset'),
+    graphics: value('quality'),
+    hogsEnabled: checked('hogs'),
+    prairieDogsEnabled: checked('prairieDogs'),
+    zombiesEnabled: checked('zombies'),
+    opticalEffectsEnabled: checked('opticalEffects'),
+    rangeFinderEnabled: checked('rangeFinder'),
+    bdcEnabled: checked('bdc'),
+    flyWithBulletEnabled: checked('flyWithBullet')
+  };
+}
+
 function getGameParams()
 {
   // Require BTK to be loaded
-  const btk = window.btk;
-  if (!btk || !btk.Conversions)
-  {
-    throw new Error('BTK module must be loaded before calling getGameParams()');
-  }
-
-  // Parse raw values from frontend
-  const mvFps = parseFloat(document.getElementById('mv').value);
-  const bc = parseFloat(document.getElementById('bc').value);
-  if (!Number.isFinite(bc) || bc <= 0) throw new Error('BC must be greater than zero');
-  const dragFunction = document.getElementById('dragFunction').value;
-  const diameterInches = parseFloat(document.getElementById('diameter').value);
-  const weightGrains = parseFloat(document.getElementById('weight').value);
-  const lengthInches = parseFloat(document.getElementById('length').value);
-  const twistInchesPerTurn = parseFloat(document.getElementById('twist').value) || 0;
-  const mvSdFps = parseFloat(document.getElementById('mvSd').value) || 0;
-  const rifleAccuracyMoa = parseFloat(document.getElementById('rifleAccuracy').value) || 0;
-  const windPreset = document.getElementById('windPreset').value;
-  const zeroDistanceYards = parseFloat(document.getElementById('zeroDistance').value);
-  const scopeHeightInches = parseFloat(document.getElementById('scopeHeight').value);
-  const opticalEffectsCheckbox = document.getElementById('opticalEffects');
-  const opticalEffectsEnabled = opticalEffectsCheckbox ? opticalEffectsCheckbox.checked : true;
-  const rangeFinderCheckbox = document.getElementById('rangeFinder');
-  const rangeFinderEnabled = rangeFinderCheckbox ? rangeFinderCheckbox.checked : true;
-  const bdcCheckbox = document.getElementById('bdc');
-  const bdcEnabled = bdcCheckbox ? bdcCheckbox.checked : true;
-  const flyWithBulletCheckbox = document.getElementById('flyWithBullet');
-  const flyWithBulletEnabled = flyWithBulletCheckbox ? flyWithBulletCheckbox.checked : false;
-  const scopeTypeSelect = document.getElementById('scopeType');
-  const scopeType = scopeTypeSelect ? scopeTypeSelect.value : 'mrad';
-  const recoilPresetSelect = document.getElementById('recoilPreset');
-  const recoilPreset = recoilPresetSelect ? recoilPresetSelect.value : 'None';
-  const windMarkerSelect = document.getElementById('windMarker');
-  const windMarker = windMarkerSelect ? windMarkerSelect.value : 'socks';
-
-  // Convert to SI units (all parameters required, no defaults)
+  if (!window.btk?.Conversions) throw new Error('BTK module must be loaded before calling getGameParams()');
   return {
-    mv_mps: btk.Conversions.fpsToMps(mvFps),
-    bc: bc,
-    dragFunction: dragFunction,
-    diameter_m: btk.Conversions.inchesToMeters(diameterInches),
-    weight_kg: btk.Conversions.grainsToKg(weightGrains),
-    length_m: btk.Conversions.inchesToMeters(lengthInches),
-    twist_mPerTurn: btk.Conversions.inchesToMeters(twistInchesPerTurn),
-    mvSd_mps: btk.Conversions.fpsToMps(mvSdFps),
-    rifleAccuracy_rad: btk.Conversions.moaToRadians(rifleAccuracyMoa),
-    windPreset: windPreset,
-    zeroDistance_m: btk.Conversions.yardsToMeters(zeroDistanceYards),
-    scopeHeight_m: btk.Conversions.inchesToMeters(scopeHeightInches),
-    opticalEffectsEnabled: opticalEffectsEnabled,
-    rangeFinderEnabled: rangeFinderEnabled,
-    bdcEnabled: bdcEnabled,
-    flyWithBulletEnabled: flyWithBulletEnabled,
-    scopeType: scopeType,
-    recoilPreset: recoilPreset,
-    windMarker: windMarker
+    ...getGameplayParams(),
+    ...getBallisticsParams()
   };
+}
+
+/** Hand the menu to the running simulator, which changes what is different */
+function applySettings()
+{
+  if (!steelSimulator?.isRunning || gameStartInProgress) return; // A start calls this again when it is done
+  // A number that is missing or out of its limits keeps the last good load
+  const good = [...document.querySelectorAll('.settings-group input[type="number"]')].every(
+    input => !Number.isNaN(input.valueAsNumber) && !input.validity.rangeUnderflow && !input.validity.rangeOverflow);
+  steelSimulator.applySettings(good ? getGameParams() : getGameplayParams());
 }
 
 function populateWindPresetDropdown()
@@ -2911,6 +2948,7 @@ async function startGame()
   {
     loadingBar.hide();
     gameStartInProgress = false;
+    applySettings(); // Anything changed while it loaded
   }
 }
 
@@ -2947,15 +2985,50 @@ async function restartGame()
   {
     loadingBar.hide();
     gameStartInProgress = false;
+    applySettings(); // Anything changed while it loaded
   }
 }
 
-/** Read the plate reset time, in seconds, keeping it within what the field allows */
-function applyPlateReset()
+// What a load preset fills in, and what has to match for the menu to name it. The zero is yours to move.
+const LOAD_FIELDS = ['mv', 'bc', 'dragFunction', 'diameter', 'weight', 'length', 'twist'];
+
+/** Name the load the numbers in the menu belong to, or Custom */
+function showLoadPreset()
 {
-  const input = document.getElementById('plateReset');
-  const seconds = parseFloat(input.value);
-  ReactiveTargetFactory.resetSeconds = Number.isFinite(seconds) ? Math.min(600, Math.max(1, seconds)) : Number(DEFAULT_PARAMS.plateReset);
+  const same = (load, key) => key === 'dragFunction' ?
+    document.getElementById(key).value === load[key] :
+    Math.abs(parseFloat(document.getElementById(key).value) - load[key]) < 1e-6;
+  const index = LOAD_PRESETS.flatMap(group => group.loads).findIndex(load => LOAD_FIELDS.every(key => same(load, key)));
+  document.getElementById('loadPreset').value = index < 0 ? 'custom' : String(index);
+}
+
+function setupLoadPresets()
+{
+  const select = document.getElementById('loadPreset');
+  const all = LOAD_PRESETS.flatMap(group => group.loads);
+  select.add(new Option('Custom', 'custom'));
+  for (const
+    {
+      cartridge,
+      loads
+    }
+    of LOAD_PRESETS)
+  {
+    const group = document.createElement('optgroup');
+    group.label = cartridge;
+    for (const load of loads) group.append(new Option(`${cartridge}, ${load.name}`, String(all.indexOf(load))));
+    select.append(group);
+  }
+  select.addEventListener('change', () =>
+  {
+    const load = all[select.value];
+    if (!load) return; // Custom keeps the numbers as they are
+    for (const key of [...LOAD_FIELDS, 'zeroDistance']) document.getElementById(key).value = load[key];
+    SettingsCookies.saveAll();
+    applySettings();
+  });
+  for (const key of LOAD_FIELDS) document.getElementById(key).addEventListener('input', showLoadPreset);
+  showLoadPreset();
 }
 
 function setupUI()
@@ -2966,6 +3039,7 @@ function setupUI()
   const startBtn = document.getElementById('startBtn');
   const restartBtn = document.getElementById('restartBtn');
 
+  setupLoadPresets();
   if (startBtn)
   {
     startBtn.addEventListener('click', startGame);
@@ -2988,110 +3062,22 @@ function setupUI()
     {
       e.preventDefault();
       setDefaultValues();
-      applyPlateReset();
+      showLoadPreset();
       SettingsCookies.saveAll(); // Explicitly save defaults to cookies
+      applySettings();
       console.log('[UI] Reset all parameters to defaults and saved to cookies');
     });
   }
 
-  // Recoil preset change listener (update running sim immediately)
-  const recoilPresetSelect = document.getElementById('recoilPreset');
-  if (recoilPresetSelect)
+  // Every setting applies to the running sim. Numbers wait for the typing to stop.
+  let applyTimer = 0;
+  for (const group of document.querySelectorAll('.settings-group'))
   {
-    recoilPresetSelect.addEventListener('change', () =>
+    group.addEventListener('input', (event) =>
     {
-      if (steelSimulator && steelSimulator.scope)
-      {
-        const newPreset = recoilPresetSelect.value;
-        steelSimulator.scope.setRecoilPreset(newPreset);
-        SettingsCookies.saveAll(); // Auto-save
-      }
-    });
-  }
-
-  // Optical effects (mirage + DOF) - live toggle, no restart needed
-  const opticalEffectsCheckbox = document.getElementById('opticalEffects');
-  if (opticalEffectsCheckbox)
-  {
-    opticalEffectsCheckbox.addEventListener('change', () =>
-    {
-      const enabled = opticalEffectsCheckbox.checked;
-      if (steelSimulator)
-      {
-        steelSimulator.opticalEffectsEnabled = enabled;
-        if (steelSimulator.scope) steelSimulator.scope.setOpticalEffectsEnabled(enabled);
-      }
-      SettingsCookies.saveAll();
-    });
-  }
-
-  // Time until a fallen plate is back - live
-  const plateResetInput = document.getElementById('plateReset');
-  if (plateResetInput)
-  {
-    plateResetInput.addEventListener('change', applyPlateReset);
-    applyPlateReset();
-  }
-
-  // Graphics level - live, no restart needed
-  const qualitySelect = document.getElementById('quality');
-  if (qualitySelect)
-  {
-    qualitySelect.addEventListener('change', () =>
-    {
-      if (steelSimulator && steelSimulator.quality) steelSimulator.quality.choose(qualitySelect.value);
-      SettingsCookies.saveAll();
-    });
-  }
-
-  // Range finder readout - live toggle
-  const rangeFinderCheckbox = document.getElementById('rangeFinder');
-  if (rangeFinderCheckbox)
-  {
-    rangeFinderCheckbox.addEventListener('change', () =>
-    {
-      const enabled = rangeFinderCheckbox.checked;
-      if (steelSimulator)
-      {
-        steelSimulator.rangeFinderEnabled = enabled;
-        if (steelSimulator.scope) steelSimulator.scope.setRangeFinderEnabled(enabled);
-      }
-      SettingsCookies.saveAll();
-    });
-  }
-
-  // BDC drop indicator - live toggle (rifle scope only)
-  const bdcCheckbox = document.getElementById('bdc');
-  if (bdcCheckbox)
-  {
-    bdcCheckbox.addEventListener('change', () =>
-    {
-      const enabled = bdcCheckbox.checked;
-      if (steelSimulator)
-      {
-        steelSimulator.bdcEnabled = enabled;
-        if (steelSimulator.scope) steelSimulator.scope.setBdcEnabled(enabled);
-      }
-      SettingsCookies.saveAll();
-    });
-  }
-
-  // Fly-with-bullet - live toggle. Disabling mid-flight aborts cleanly.
-  const flyWithBulletCheckbox = document.getElementById('flyWithBullet');
-  if (flyWithBulletCheckbox)
-  {
-    flyWithBulletCheckbox.addEventListener('change', () =>
-    {
-      const enabled = flyWithBulletCheckbox.checked;
-      if (steelSimulator)
-      {
-        steelSimulator.flyWithBulletEnabled = enabled;
-        if (!enabled && steelSimulator.flyCamShot)
-        {
-          steelSimulator.endFlyCam();
-        }
-      }
-      SettingsCookies.saveAll();
+      clearTimeout(applyTimer);
+      if (event.target.type === 'number') applyTimer = setTimeout(applySettings, 400);
+      else applySettings();
     });
   }
 

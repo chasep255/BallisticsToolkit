@@ -648,6 +648,10 @@ export class PrairieDogFactory
 
     PrairieDogFactory.disposeMounds();
 
+    for (const prairieDog of PrairieDogFactory.prairieDogs)
+    {
+      if (prairieDog.objectId >= 0) PrairieDogFactory.impactDetector?.removeCollider(prairieDog.objectId);
+    }
     PrairieDogFactory.prairieDogs = [];
     PrairieDogFactory.scene = null;
     PrairieDogFactory.config = null;

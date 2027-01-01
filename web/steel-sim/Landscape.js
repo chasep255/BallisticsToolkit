@@ -264,6 +264,13 @@ export class Landscape
     this.settlePrairieDogs();
   }
 
+  /** Take the prairie dogs away, and let the grass grow back */
+  removePrairieDogs()
+  {
+    PrairieDogFactory.dispose();
+    this.terrain.wearSpots(this.groundTexture, [], 2.2);
+  }
+
   /** Pile up the mounds where the prairie dogs are, and wear the grass away around them */
   settlePrairieDogs()
   {

@@ -26,7 +26,6 @@ export const DEFAULT_PARAMS = {
   scopeType: 'mrad',
   recoilPreset: 'Light',
   windMarker: 'socks',
-  plateReset: '20',
   quality: 'auto',
   opticalEffects: true,
   rangeFinder: true,
@@ -34,8 +33,94 @@ export const DEFAULT_PARAMS = {
   flyWithBullet: false,
   hogs: true,
   prairieDogs: true,
-  zombies: false
+  zombies: true
 };
+
+// Popular loads, in the units of the menu. Velocities and BCs are the makers' where they publish
+// them. The .284 and .375 are typical handloads, and the .22 and .50 bullet lengths are approximate
+// (length only matters for spin drift).
+export const LOAD_PRESETS = [
+  {
+    cartridge: '.22 LR',
+    loads: [
+    {
+      name: '40 gr Standard Velocity',
+      mv: 1070, bc: 0.120, dragFunction: 'G1', diameter: 0.225, weight: 40, length: 0.46, twist: 16, zeroDistance: 50
+    },
+    {
+      name: '40 gr High Velocity',
+      mv: 1235, bc: 0.130, dragFunction: 'G1', diameter: 0.225, weight: 40, length: 0.46, twist: 16, zeroDistance: 50
+    }]
+  },
+  {
+    cartridge: '.223 Rem',
+    loads: [
+    {
+      name: '55 gr FMJ',
+      mv: 3240, bc: 0.269, dragFunction: 'G1', diameter: 0.224, weight: 55, length: 0.735, twist: 8, zeroDistance: 100
+    },
+    {
+      name: '77 gr Match',
+      mv: 2720, bc: 0.188, dragFunction: 'G7', diameter: 0.224, weight: 77, length: 0.982, twist: 8, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '6.5 Creedmoor',
+    loads: [
+    {
+      name: '140 gr Match',
+      mv: 2750, bc: 0.311, dragFunction: 'G7', diameter: 0.264, weight: 140, length: 1.4, twist: 8, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '.284 Win',
+    loads: [
+    {
+      name: '180 gr Hybrid, F-Class',
+      mv: 2800, bc: 0.349, dragFunction: 'G7', diameter: 0.284, weight: 180, length: 1.527, twist: 9, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '.308 Win',
+    loads: [
+    {
+      name: '168 gr Match',
+      mv: 2650, bc: 0.224, dragFunction: 'G7', diameter: 0.308, weight: 168, length: 1.22, twist: 10, zeroDistance: 100
+    },
+    {
+      name: '175 gr Match',
+      mv: 2600, bc: 0.250, dragFunction: 'G7', diameter: 0.308, weight: 175, length: 1.242, twist: 10, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '.300 PRC',
+    loads: [
+    {
+      name: '225 gr ELD Match',
+      mv: 2810, bc: 0.391, dragFunction: 'G7', diameter: 0.308, weight: 225, length: 1.65, twist: 8.5, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '.375 CheyTac',
+    loads: [
+    {
+      name: '379 gr Solid',
+      mv: 2900, bc: 0.479, dragFunction: 'G7', diameter: 0.375, weight: 379, length: 2.236, twist: 8, zeroDistance: 100
+    },
+    {
+      name: '407 gr Solid',
+      mv: 2800, bc: 0.507, dragFunction: 'G7', diameter: 0.375, weight: 407, length: 2.347, twist: 8, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '.50 BMG',
+    loads: [
+    {
+      name: '750 gr Match',
+      mv: 2820, bc: 0.524, dragFunction: 'G7', diameter: 0.510, weight: 750, length: 2.45, twist: 15, zeroDistance: 100
+    }]
+  }
+];
 
 /**
  * Initialize config with SI unit values after BTK loads
@@ -330,6 +415,22 @@ export function initConfig()
   // ===== TARGET RACK CONFIGURATIONS =====
   // All positions in meters, all dimensions in meters
   Config.TARGET_RACKS_CONFIG = [
+
+    // 50 yards - small, thin plates for a .22
+    {
+      x: btk.Conversions.yardsToMeters(-3.5),
+      z: btk.Conversions.yardsToMeters(-50),
+      berm: 'fresh',
+      rackWidth: btk.Conversions.yardsToMeters(1.3),
+      rackHeight: btk.Conversions.yardsToMeters(1),
+      targets: [4, 3, 2, 1.5, 1].map(inches => (
+      {
+        width: btk.Conversions.inchesToMeters(inches),
+        height: btk.Conversions.inchesToMeters(inches),
+        thickness: btk.Conversions.inchesToMeters(0.25),
+        isOval: true
+      }))
+    },
 
     {
       x: 0,

@@ -432,8 +432,8 @@ export class WindSockFactory
   /** Let bullets hit the poles */
   static registerWithImpactDetector(impactDetector)
   {
-    if (!impactDetector || !this.poleMesh) return;
-    registerPoles(impactDetector, this.poleMesh, this.socks.map(sock => sock.base), this.config.poleHeight, this.config.poleThickness, 'SockPole');
+    if (!impactDetector || !this.poleMesh) return [];
+    return registerPoles(impactDetector, this.poleMesh, this.socks.map(sock => sock.base), this.config.poleHeight, this.config.poleThickness, 'SockPole');
   }
 
   /** Where each sock is, for things that walk around them */

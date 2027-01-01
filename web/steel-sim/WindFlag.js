@@ -447,8 +447,8 @@ export class WindFlagFactory
   /** Let bullets hit the poles */
   static registerWithImpactDetector(impactDetector)
   {
-    if (!impactDetector || !this.poleMesh) return;
-    registerPoles(impactDetector, this.poleMesh, this.flags.map(flag => flag.base), this.config.poleHeight, this.config.poleThickness, 'FlagPole');
+    if (!impactDetector || !this.poleMesh) return [];
+    return registerPoles(impactDetector, this.poleMesh, this.flags.map(flag => flag.base), this.config.poleHeight, this.config.poleThickness, 'FlagPole');
   }
 
   /** Where each flag is, for things that walk around them */

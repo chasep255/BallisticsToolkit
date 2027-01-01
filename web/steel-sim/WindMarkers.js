@@ -196,15 +196,18 @@ export function createPoles(scene, bases, height, thickness, uniforms)
   return mesh;
 }
 
-/** Let bullets hit the poles */
+/**
+ * Let bullets hit the poles
+ * @returns {number[]} Collider handles, to remove them again
+ */
 export function registerPoles(impactDetector, mesh, bases, height, thickness, name)
 {
   const pole = new THREE.CylinderGeometry(thickness / 2, thickness / 2, height, 16);
-  bases.forEach((base, i) =>
+  const handles = bases.map((base, i) =>
   {
     const geometry = pole.clone();
     geometry.translate(base.x, base.y + height / 2, base.z);
-    impactDetector.addMeshFromGeometry(geometry,
+    return impactDetector.addMeshFromGeometry(geometry,
     {
       name: `${name}_${i}`,
       soundName: 'ricochet',
@@ -224,6 +227,7 @@ export function registerPoles(impactDetector, mesh, bases, height, thickness, na
     });
   });
   pole.dispose();
+  return handles;
 }
 
 /** Remove a marker mesh and everything it owns */

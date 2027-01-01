@@ -1,9 +1,81 @@
 /* Steel Target Simulator Styles */
 
-/* Left-justify checkboxes only */
-.params-bar .param-item input[type="checkbox"] {
+/* Settings, in groups */
+.settings-group {
+  flex-shrink: 0;
+  margin-bottom: 10px;
+  background: #f8f9fa;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.settings-group h2 {
+  margin: 0;
+  padding: 8px 10px 0;
+  font-size: 14px;
+  text-align: left;
+  color: #333;
+}
+
+/* Numbers the rifle does not take */
+.settings-group input:out-of-range {
+  border-color: #c0392b;
+  color: #c0392b;
+}
+
+.settings-group .params-bar {
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+.load-preset {
+  grid-column: span 2;
+}
+
+.toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  padding: 0 10px 8px;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  font-size: 13px;
+  color: #333;
+  cursor: pointer;
+}
+
+.toggle input[type="checkbox"] {
   width: auto;
-  justify-self: start;
+  margin: 0;
+}
+
+/* Three numbers to a row on a phone, so the range is not pushed so far down */
+@media (max-width: 600px) {
+  .settings-group .param-item {
+    min-width: 0;
+  }
+
+  .settings-group .params-bar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px 8px;
+  }
+
+  .settings-group .load-preset {
+    grid-column: 1 / -1;
+  }
+}
+
+#resetDefaults {
+  font-size: 13px;
+  color: #007bff;
+  text-decoration: none;
 }
 
 .stat-item {

@@ -123,35 +123,8 @@ export class Scope
     this.renderStats = config.renderStats || null;
     this.windageClicks = 0; // Positive = dial right (bullet impacts right)
 
-    // Scope type: 'mrad' or 'moa'
-    this.scopeType = config.scopeType || 'mrad';
-
-    // Dial click increments (stored internally in MRAD)
-    if (this.scopeType === 'moa')
-    {
-      this.MINOR_CLICK_MRAD = btk.Conversions.moaToMrad(0.25); // 0.25 MOA
-      this.MAJOR_CLICK_MRAD = btk.Conversions.moaToMrad(1.0); // 1.0 MOA (shift key)
-    }
-    else
-    {
-      this.MINOR_CLICK_MRAD = 0.1; // 0.1 MRAD
-      this.MAJOR_CLICK_MRAD = 1.0; // 1.0 MRAD
-    }
-
-    // Reticle tick spacing (stored internally in MRAD)
-    if (this.scopeType === 'moa')
-    {
-      this.MINOR_TICK_MRAD = btk.Conversions.moaToMrad(2.0);
-      this.MAJOR_TICK_MRAD = btk.Conversions.moaToMrad(4.0);
-    }
-    else
-    {
-      this.MINOR_TICK_MRAD = 0.5; // 0.5 MRAD
-      this.MAJOR_TICK_MRAD = 1.0; // 1.0 MRAD
-    }
-
     this.maxDialMRAD = config.maxDialMRAD || 30.0;
-    this.maxDialClicks = Math.floor(this.maxDialMRAD / this.MINOR_CLICK_MRAD);
+    this.setUnits(config.scopeType || 'mrad');
 
     // Audio manager for scope click sounds (optional)
     this.audioManager = config.audioManager || null;
@@ -496,7 +469,20 @@ export class Scope
     this.optics.setQuality(this.quality);
     this.addPart(new THREE.Mesh(glass, material), 0);
 
-    // Reticle, built in mrad at the current zoom and scaled from there (first focal plane)
+    this.createReticle();
+
+    // Create focal distance text display
+    // Always create; visibility honors rangeFinderEnabled flag
+    this.createFocalDistanceText();
+    if (this.focalDistanceMesh)
+    {
+      this.focalDistanceMesh.visible = this.rangeFinderEnabled;
+    }
+  }
+
+  /** Reticle, built in mrad at the widest zoom and scaled from there (first focal plane) */
+  createReticle()
+  {
     const major = this.MAJOR_TICK_MRAD;
     this.reticle = new Reticle(
     {
@@ -507,23 +493,16 @@ export class Scope
       stencil: this.layer.stencil
     });
     this.reticleGroup = this.reticle.group;
+    this.reticleGroup.visible = !this.flyCamActive;
     this.addPart(this.reticleGroup, 1);
     // Red circle showing predicted bullet drop. Always created when a ballistics
     // table is available; visibility honors the bdcEnabled flag
     this.createDropIndicator();
     if (this.dropIndicatorMesh)
     {
-      this.dropIndicatorMesh.visible = this.bdcEnabled;
+      this.dropIndicatorMesh.visible = this.bdcEnabled && !this.flyCamActive;
     }
     this.updateReticleScale();
-
-    // Create focal distance text display
-    // Always create; visibility honors rangeFinderEnabled flag
-    this.createFocalDistanceText();
-    if (this.focalDistanceMesh)
-    {
-      this.focalDistanceMesh.visible = this.rangeFinderEnabled;
-    }
   }
 
   /** Add something to the eyepiece view, `order` steps above the glass */
@@ -1022,6 +1001,76 @@ export class Scope
   // ===== LIVE TOGGLE SETTERS =====
 
   /**
+   * Set what one click and one reticle mark are worth.
+   * @param {string} scopeType - 'mrad' or 'moa'
+   */
+  setUnits(scopeType)
+  {
+    this.scopeType = scopeType;
+
+    // Dial click increments (stored internally in MRAD)
+    if (this.scopeType === 'moa')
+    {
+      this.MINOR_CLICK_MRAD = btk.Conversions.moaToMrad(0.25); // 0.25 MOA
+      this.MAJOR_CLICK_MRAD = btk.Conversions.moaToMrad(1.0); // 1.0 MOA (shift key)
+    }
+    else
+    {
+      this.MINOR_CLICK_MRAD = 0.1; // 0.1 MRAD
+      this.MAJOR_CLICK_MRAD = 1.0; // 1.0 MRAD
+    }
+
+    // Reticle tick spacing (stored internally in MRAD)
+    if (this.scopeType === 'moa')
+    {
+      this.MINOR_TICK_MRAD = btk.Conversions.moaToMrad(2.0);
+      this.MAJOR_TICK_MRAD = btk.Conversions.moaToMrad(4.0);
+    }
+    else
+    {
+      this.MINOR_TICK_MRAD = 0.5; // 0.5 MRAD
+      this.MAJOR_TICK_MRAD = 1.0; // 1.0 MRAD
+    }
+
+    this.maxDialClicks = Math.floor(this.maxDialMRAD / this.MINOR_CLICK_MRAD);
+  }
+
+  /**
+   * Swap the reticle and dials at runtime. What is dialed stays, to the nearest click.
+   * @param {string} scopeType - 'mrad' or 'moa'
+   */
+  setScopeType(scopeType)
+  {
+    const dialed = this.getDialPositionMRAD();
+    this.setUnits(scopeType);
+    const clicks = mrad => THREE.MathUtils.clamp(Math.round(mrad / this.MINOR_CLICK_MRAD), -this.maxDialClicks, this.maxDialClicks);
+    this.elevationClicks = clicks(dialed.elevation);
+    this.windageClicks = clicks(dialed.windage);
+
+    const old = this.reticle,
+      oldTexture = this.dropIndicatorTexture;
+    this.createReticle(); // Before the old one goes, so they share shaders
+    this.parts.splice(this.parts.indexOf(old.group), 1);
+    this.disposePart(old.group);
+    old.dispose();
+    oldTexture?.dispose();
+  }
+
+  /** @param {Object} windGenerator - BTK WindGenerator */
+  setWindGenerator(windGenerator)
+  {
+    this.windGenerator = windGenerator;
+    this.optics.windGenerator = windGenerator;
+  }
+
+  /** @param {BallisticsTable} ballisticsTable - For the drop indicator */
+  setBallisticsTable(ballisticsTable)
+  {
+    this.ballisticsTable = ballisticsTable;
+    this.updateDropIndicator();
+  }
+
+  /**
    * Enable/disable optical effects (mirage and focus blur) at runtime.
    */
   setOpticalEffectsEnabled(enabled)
@@ -1308,6 +1357,16 @@ export class Scope
     this.updateDropIndicator();
   }
 
+  disposePart(part)
+  {
+    this.layer.group.remove(part);
+    part.traverse((object) =>
+    {
+      if (object.geometry) object.geometry.dispose();
+      if (object.material) object.material.dispose();
+    });
+  }
+
   dispose()
   {
     this.sceneRenderTarget.dispose();
@@ -1316,12 +1375,7 @@ export class Scope
 
     for (const part of this.parts)
     {
-      this.layer.group.remove(part);
-      part.traverse((object) =>
-      {
-        if (object.geometry) object.geometry.dispose();
-        if (object.material) object.material.dispose();
-      });
+      this.disposePart(part);
     }
     this.focalDistanceTexture?.dispose();
     this.dropIndicatorTexture?.dispose();
