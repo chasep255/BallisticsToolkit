@@ -120,19 +120,11 @@ const SOFT_HITS = {
       { tone: 240, to: 190, loud: 0.5, fall: 0.03 }
     ]
   },
-  // The steel tube of a rack or a flag pole: a hollow clank
+  // The steel tube of a rack or a flag pole, see clang()
   tube:
   {
-    loud: 0.34,
-    fade: 0.6,
-    seconds: 0.5,
-    parts: [
-      { tone: 640, loud: 0.5, fall: 0.09 },
-      { tone: 1510, loud: 0.5, fall: 0.07 },
-      { tone: 2840, loud: 0.35, fall: 0.045 },
-      { tone: 4450, loud: 0.2, fall: 0.03 },
-      { noise: 4500, loud: 0.5, fall: 0.005 }
-    ]
+    loud: 0.29,
+    fade: 0.6
   },
   // A chain that holds: a dull clack, and links that knock together as it shakes
   chain:
@@ -180,6 +172,7 @@ export class AudioManager
     this.crackTakes = []; // Sonic cracks ready to play
     this.cracks = new Set(); // Sonic cracks playing now
     this.softHits = new Map(); // By kind, see SOFT_HITS
+    this.hillEcho = null; // See hills()
 
     // Pre-created gain nodes for instant playback (node pooling)
     this.gainNodePool = [];
@@ -375,7 +368,7 @@ export class AudioManager
   {
     const context = this.initializeContext();
     const soft = SOFT_HITS[kind];
-    const buffer = soft ? this.softHit(context, kind) : this.audioBuffers.get('steel_hits');
+    const buffer = kind === 'tube' ? this.clang(context) : soft ? this.softHit(context, kind) : this.audioBuffers.get('steel_hits');
     if (!buffer) return;
     const inches = (size ?? 0.2) / 0.0254;
     // Real sound drops faster with distance than steel does here, but it has to be heard over the wind
@@ -387,7 +380,9 @@ export class AudioManager
     {
       // A bigger round into something soft makes a deeper sound
       const deep = ['tube', 'chain', 'snap'].includes(kind) ? 1 : strike.size ** -0.2;
-      this.playFrom(context, buffer, distance, loud, (0.92 + Math.random() * 0.16) * deep).start(context.currentTime + delay);
+      const source = this.playFrom(context, buffer, distance, loud, (0.92 + Math.random() * 0.16) * deep);
+      if (kind === 'tube') source.out.connect(this.hills(context));
+      source.start(context.currentTime + delay);
       return;
     }
     const off = (s) => Math.abs(Math.log(inches / s));
@@ -627,10 +622,85 @@ export class AudioManager
   }
 
   /**
-   * The whine of a bullet that glanced off metal. It hums at the rate it spins, wobbles as it
-   * tumbles, and falls away as drag slows both. Made anew for each one.
+   * A bullet on a hollow steel tube, made anew for each hit. The tube bends end to end, which is low,
+   * and its wall goes oval, a crowd of tones from 3 kHz up. Which of them wake depends on where it was
+   * hit, and none stands out, so it clangs instead of chiming.
+   */
+  clang(context)
+  {
+    const rate = context.sampleRate;
+    const buffer = context.createBuffer(1, Math.round(0.8 * rate), rate);
+    const out = buffer.getChannelData(0);
+    const between = (a, b) => a + (b - a) * Math.random();
+
+    // The knock itself
+    const keep = 1 - Math.exp(-2 * Math.PI * 5000 / rate),
+      sink = 1 - Math.exp(-2 * Math.PI * 500 / rate);
+    let one = 0,
+      two = 0,
+      low = 0;
+    for (let i = 0; i < 0.07 * rate; i++)
+    {
+      one += keep * (Math.random() * 2 - 1 - one);
+      two += keep * (one - two);
+      low += sink * (two - low);
+      out[i] += 0.9 * Math.min(1, i / (0.0005 * rate)) * Math.exp(-i / (0.008 * rate)) * (two - low) / Math.sqrt(keep);
+    }
+
+    const ring = (hz, loud, fall) =>
+    {
+      // Each sample turns and shrinks the one before it, far cheaper than a sine apiece
+      const turn = 2 * Math.PI * hz / rate,
+        shrink = Math.exp(-1 / (fall * rate)),
+        c = shrink * Math.cos(turn),
+        d = shrink * Math.sin(turn),
+        phase = 2 * Math.PI * Math.random(),
+        end = Math.min(out.length, Math.round(7 * fall * rate)),
+        rise = 0.0004 * rate;
+      let x = loud * Math.cos(phase),
+        y = loud * Math.sin(phase);
+      for (let i = 0; i < end; i++)
+      {
+        out[i] += i < rise ? y * i / rise : y;
+        const next = x * c - y * d;
+        y = x * d + y * c;
+        x = next;
+      }
+    };
+    for (let n = 2; n < 13; n++) ring(23.4 * (n + 0.5) ** 2 * between(0.97, 1.03), between(0.05, 0.36) / (1 + 0.08 * n), between(0.08, 0.135) / (1 + 0.12 * n));
+    for (let n = 0; n < 14; n++) ring(2940 * Math.hypot(1, 0.13 * n) * between(0.985, 1.015), between(0.035, 0.176), between(0.034, 0.073));
+
+    const fade = Math.round(0.05 * rate);
+    for (let i = 1; i <= fade; i++) out[out.length - i] *= i / fade;
+    return buffer;
+  }
+
+  /** What comes back off the hills after steel tube is hit: many faint, dull copies */
+  hills(context)
+  {
+    if (this.hillEcho) return this.hillEcho;
+    const rate = context.sampleRate;
+    const buffer = context.createBuffer(1, Math.round(1.2 * rate), rate);
+    const out = buffer.getChannelData(0);
+    const keep = 1 - Math.exp(-2 * Math.PI * 1300 / rate);
+    for (let k = 0; k < 26; k++)
+    {
+      const late = 0.035 * k + 0.03 * Math.random();
+      const loud = 0.12 * Math.exp(-late / 0.33) * (0.3 + 0.7 * Math.random()) * (Math.random() < 0.5 ? -1 : 1);
+      const from = Math.round((0.17 + late) * rate);
+      for (let i = 0; i < 0.002 * rate && from + i < out.length; i++) out[from + i] += loud * keep * (1 - keep) ** i;
+    }
+    this.hillEcho = context.createConvolver();
+    this.hillEcho.normalize = false;
+    this.hillEcho.buffer = buffer;
+    this.hillEcho.connect(this.output);
+    return this.hillEcho;
+  }
+
+  /**
+   * The growl of a bullet that glanced off steel. Knocked sideways, it goes end over end and
+   * flutters, falling in pitch as it slows. Made anew for each one.
    * @param {Object} options
-   * @param {number} options.spin - Turns per second
    * @param {number} options.speed - m/s as it leaves
    * @param {number} options.size - Diameter in meters
    * @param {number} options.distance - To the listener, meters
@@ -638,34 +708,64 @@ export class AudioManager
    * @param {number} options.delay - Seconds until it is heard
    * @param {number} options.c - Speed of sound, m/s
    */
-  playWhine({ spin, speed, size, distance, away, delay, c })
+  playGrowl({ speed, size, distance, away, delay, c })
   {
     const context = this.initializeContext();
-    const rate = context.sampleRate;
-    const buffer = context.createBuffer(1, Math.round(1.3 * rate), rate);
+    const rate = 22050; // Hz, plenty for a growl
+    const big = size / 0.0067,
+      fast = Math.min(speed / 560, 1.3);
+    const seconds = Math.min(1 + 0.25 * big, 1.7) * (0.7 + 0.3 * fast) * (0.9 + 0.2 * Math.random());
+    const buffer = context.createBuffer(1, Math.round(seconds * rate), rate);
     const out = buffer.getChannelData(0);
-    const hum = Math.min(Math.max(spin, 500), 5000),
-      wobble = (14 + 14 * Math.random()) * (0.0067 / size) ** 0.5,
-      slow = 0.35 * (size / 0.0067) ** 0.5, // s to lose half its speed
-      start = 2 * Math.PI * Math.random();
-    let t = 0,
-      phase = 0,
-      breath = 0;
-    const keep = 1 - Math.exp(-2 * Math.PI * 1.5 * hum / rate);
+    // Most fly on downrange. One that comes back or off to the side is heard a little higher.
+    const shift = Math.min(Math.sqrt((1 + 0.9 * speed / c) / Math.max(1 + away * speed / c, 0.3)), 1.5);
+    const hum = 1150 * big ** -0.6 * (0.75 + 0.25 * fast) * (0.9 + 0.2 * Math.random()) * shift,
+      flutter = 34 * big ** -0.6 * (0.6 + 0.4 * fast) * (0.85 + 0.3 * Math.random()),
+      turn = 2 * Math.PI / rate;
+    let x = 1,
+      y = 0, // The hum, as a point going around a circle
+      c1 = 1,
+      s1 = 0,
+      tumble = 2 * Math.PI * Math.random(),
+      shape = 0,
+      keep = 0,
+      sink = 0,
+      one = 0,
+      two = 0,
+      low = 0;
     for (let i = 0; i < out.length; i++)
     {
-      const now = speed / (1 + t / slow);
-      // Leaving, it is heard slower than it happens. What it sheds above the speed of sound comes bunched up.
-      const pace = 1 / Math.min(Math.max(1 + away * now / c, 0.5), 2.2);
-      t += pace / rate;
-      const turn = Math.sin(2 * Math.PI * wobble * t + start);
-      phase += 2 * Math.PI * hum * Math.exp(-t / 1.1) * (1 + 0.035 * turn) * pace / rate;
-      breath += keep * (Math.random() * 2 - 1 - breath);
-      const strong = (now / speed) ** 1.6 * (0.6 + 0.4 * turn) * Math.min(1, i / (0.012 * rate)) * Math.min(1, (out.length - i) / (0.2 * rate));
-      out[i] = strong * (0.55 * Math.sin(phase) + 0.18 * Math.sin(2 * phase) + 0.07 * Math.sin(3 * phase) + 0.35 * breath);
+      const u = i / out.length;
+      if (i % 16 === 0)
+      {
+        // None of this changes fast enough to work out for every sample
+        const side = 0.5 + 0.5 * Math.sin(tumble); // How far it is turned broadside
+        tumble += 16 * turn * flutter * (1 - 0.55 * u);
+        const pitch = hum * (1 - 0.55 * u ** 0.9) * (1 + 0.0255 * (2 * side - 1));
+        c1 = Math.cos(turn * pitch);
+        s1 = Math.sin(turn * pitch);
+        shape = (1 - u) ** 1.7 * (0.15 + 0.85 * side ** 1.5);
+        keep = 1 - Math.exp(-1.3 * turn * pitch);
+        sink = 1 - Math.exp(-0.6 * turn * pitch);
+      }
+      const next = x * c1 - y * s1;
+      y = x * s1 + y * c1;
+      x = next;
+      // Breath that sits around the pitch
+      one += keep * (Math.random() * 2 - 1 - one);
+      two += keep * (one - two);
+      low += sink * (two - low);
+      const breath = 1.6 * (two - low) / Math.sqrt(keep);
+      // With two overtones, from the same point
+      const y2 = 2 * x * y,
+        x2 = x * x - y * y;
+      const buzz = 0.34 * y + 0.14 * (0.92 * y2 + 0.39 * x2) + 0.07 * (0.45 * (x2 * y + y2 * x) + 0.89 * (x2 * x - y2 * y));
+      out[i] = Math.min(1, i / (0.006 * rate)) * shape * (buzz * (1 + 0.6 * breath) + 0.75 * breath);
     }
-    const loud = 0.3 * Math.min(Math.max((speed / 600) * (size / 0.0067) ** 0.5, 0.2), 1.6);
-    this.playFrom(context, buffer, distance, loud * (HIT_FULL / Math.max(distance, HIT_FULL)) ** 0.6, 1).start(context.currentTime + delay + 0.01);
+    const loud = 0.85 * SOFT_HITS.tube.loud * Math.min(Math.max((speed / 560) * big ** 0.8, 0.3), 2);
+    const source = this.playFrom(context, buffer, distance, loud * (HIT_FULL / Math.max(distance, HIT_FULL)) ** SOFT_HITS.tube.fade, 1);
+    source.out.connect(this.hills(context));
+    source.start(context.currentTime + delay + 0.012);
   }
 
   /** Set up a sound that comes through so many meters of air, ready to start */
@@ -834,6 +934,7 @@ export class AudioManager
     {
       this.audioContext.close();
       this.audioContext = null;
+      this.hillEcho = null;
     }
 
     this.audioBuffers.clear();

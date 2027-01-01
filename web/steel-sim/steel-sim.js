@@ -2592,9 +2592,8 @@ class SteelSimulator
           if (rest?.glanced && userData.stuff === STUFF.steel)
           {
             const speed = rest.velocity.length();
-            this.audioManager.playWhine(
+            this.audioManager.playGrowl(
             {
-              spin: shot.spin / (2 * Math.PI),
               speed,
               size: shot.bulletParams.diameter,
               distance,
