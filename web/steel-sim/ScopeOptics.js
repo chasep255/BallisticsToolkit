@@ -40,9 +40,8 @@ const CHURN_WIDTH = 3; // mils one tile of eddies in a bullet's wake covers
 // What the glass does toward the rim of the eyepiece. Inside GLASS_CLEAR, as a share of the radius,
 // the picture is untouched, so nothing near the crosshair ever moves.
 const GLASS_CLEAR = 0.50;
-const GLASS_BEND = 0.020; // How far the rim is pulled out of place, in picture heights
-const GLASS_FRINGE = 0.0042; // How far red and blue come apart there
-const GLASS_SOFT = 0.0030; // How soft it gets there
+const GLASS_BEND = 0.030; // How far the rim is pulled out of place, in picture heights
+const GLASS_FRINGE = 0.0022; // How far red and blue come apart there
 
 // Shimmer is too fine to see at low magnification. View heights in mils:
 const FOV_CLEAR = 42; // None at this and wider, about 8x
@@ -267,26 +266,26 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
         // Focus blur: dioptre error between this depth and the focus setting, capped at 1 mil
         float circle = uBlur * min(16.0 * abs(1.0 / max(d, 4.0) - 1.0 / uFocus), 1.0);
         vec2 at = seen + shift / uFovMil;
-        circle += edge * ${GLASS_SOFT.toFixed(4)} * uFovMil;
-        vec3 col = vec3(0.0), light = vec3(0.0);
+        vec3 col = vec3(0.0);
         float px = circle / uFovMil * uPixels;
         if (px < 0.35) {
           col = textureLod(uPicture, at, 0.0).rgb;
+          if (edge > 0.0) {
+            // The glass bends red and blue a little differently. Blur hides it, so it fades out there.
+            vec2 apart = outward * edge * (1.0 - px / 0.35) * ${(GLASS_FRINGE / 2).toFixed(5)};
+            col.r = textureLod(uPicture, at - apart, 0.0).r;
+            col.b = textureLod(uPicture, at + apart, 0.0).b;
+          }
         } else {
-          float spin = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+          // Turned a little differently at each pixel, in an even pattern that reads as smooth and not as grain
+          float spin = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
           for (int i = 0; i < BLUR_TAPS; i++) {
             float r = sqrt((float(i) + 0.5) / float(BLUR_TAPS)) * circle / uFovMil;
             float an = float(i) * 2.3999632 + spin;
             // Limit single glints so they do not speckle the blur
-            // Each tap is one color of light, and the glass bends each a little differently
-            float hue = fract(float(i) * 0.6180340 + 0.25);
-            vec3 tint = clamp(vec3(1.5 - 3.0 * hue, 1.5 - abs(3.0 * hue - 1.5) * 1.5, 3.0 * hue - 1.5), 0.0, 1.0);
-            tint = mix(vec3(1.0), tint, min(edge * 6.0, 1.0));
-            vec2 tap = at + vec2(cos(an), sin(an)) * r + outward * (hue - 0.5) * edge * ${GLASS_FRINGE.toFixed(4)};
-            col += tint * min(textureLod(uPicture, tap, 0.0).rgb, vec3(4.0));
-            light += tint;
+            col += min(textureLod(uPicture, at + vec2(cos(an), sin(an)) * r, 0.0).rgb, vec3(4.0));
           }
-          col /= max(light, vec3(1e-3));
+          col /= float(BLUR_TAPS);
         }
         col *= 1.0 + ${SHADE.toFixed(2)} * clamp(streaks / ${SHADE_FULL.toFixed(2)}, -1.0, 1.0);
         col += vapor * vec3(0.42, 0.45, 0.48);

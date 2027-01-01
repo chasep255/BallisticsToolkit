@@ -64,7 +64,7 @@ Client-side web-based ballistics calculator and simulation suite for long-range 
 
 ### 🔩 Steel Target Simulator
 - **Interactive Steel Range** - Shooting simulator with reactive steel targets and full ballistics. Multiple target racks from 100 to 1760 yards (1 mile) with plates from ~2″ chips to large 6‑ft gongs.
-- **Hunting Mode** - Enable boars and prairie dogs via separate checkboxes. Prairie dogs scattered 100-1000 yards, pop up/down randomly. Boars spawn 150-1200 yards, walk randomly.
+- **Hunting Mode** - Enable boars and prairie dogs via separate checkboxes. Prairie dogs scattered 100-1000 yards, pop up/down randomly. Boars spawn 150-1200 yards, walk randomly, and are hit where the bullet meets the moving body, head, or legs.
 - **Physics-Based Ballistics** - Modified point-mass trajectory simulation with G1/G7 drag models, wind presets, and Litz-based spin drift + crosswind jump. Muzzle velocity variation (MV σ) and rifle accuracy (MOA) model shot-to-shot spreads.
 - **Reactive Targets** - Texas stars whose plates drop off and leave the wheel spinning out of balance, a dueling tree, a falling plate rack, and a spinner. Fallen plates come back after a set number of seconds.
 - **Target Physics** - Steel targets hang from virtual chains with momentum transfer, damping, and rotation. Center hits drive linear swing; edge hits kick targets into rotation, and the two chains wind round each other instead of passing through. Impacts leave visible mark splatter and spawn metal dust.

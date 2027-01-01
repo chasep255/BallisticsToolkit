@@ -2,11 +2,6 @@ import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import
 {
-  mergeGeometries
-}
-from 'three/addons/utils/BufferGeometryUtils.js';
-import
-{
   WindFlagFactory
 }
 from './WindFlag.js';
@@ -25,8 +20,27 @@ import
   Config
 }
 from './config.js';
+import
+{
+  weather
+}
+from './Environment.js';
 
 const LOG_PREFIX = '[Boar]';
+const FUR_RANGE = 450; // m, hogs past this are drawn without their bristles
+const HALF_WIDTH = 0.14; // m, how high the middle of one lying on its side is off the ground
+// Coats, as shares of the color in the model. Most are dark, a few are reddish.
+const COATS = [
+  [0.72, 0.74, 0.80],
+  [1, 1, 1],
+  [1.25, 1.12, 1],
+  [1.9, 1.32, 0.95]
+];
+
+const _matrix = new THREE.Matrix4(),
+  _position = new THREE.Vector3(),
+  _quaternion = new THREE.Quaternion(),
+  _scale = new THREE.Vector3();
 
 /**
  * Boar - Individual wild boar instance with walking animation
@@ -55,7 +69,6 @@ export class Boar
     this.config = config;
     this.impactDetector = impactDetector;
     this.objectId = objectId;
-    this.colliderHandle = -1; // Initialized after box calculation
 
     // Random speed multiplier between 0.5x and 2.0x
     this.speedMultiplier = 0.5 + Math.random() * 1.5; // 0.5 to 2.0
@@ -72,127 +85,63 @@ export class Boar
     // Clone the model scene for this boar instance (SkeletonUtils required for skinned meshes)
     this.boarGroup = SkeletonUtils.clone(model.scene);
 
-    // Calculate bounding box to determine if scaling is needed
-    this.boarGroup.updateMatrixWorld(true);
-    const box = new THREE.Box3();
-    box.setFromObject(this.boarGroup);
-    const size = box.getSize(new THREE.Vector3());
-    const maxDimension = Math.max(size.x, size.y, size.z);
+    this.size = 0.84 + 0.28 * Math.random(); // Grown sows to big boars
+    this.boarGroup.scale.setScalar(this.size);
 
-    // Auto-scale small models to be at least 1.5m in largest dimension
-    const targetSize = 1.5;
-    let finalScale = config.scale || 1.0;
-    if (maxDimension > 0 && maxDimension < targetSize)
+    this.material = BoarFactory.createMaterial();
+    const coat = COATS[Math.floor(Math.random() * COATS.length)],
+      pale = 0.85 + 0.3 * Math.random();
+    this.material.color.setRGB(coat[0] * pale, coat[1] * pale, coat[2] * pale);
+    // The shells for bullets are only needed as shapes, not in the scene
+    for (const shell of BoarFactory.shells) this.boarGroup.getObjectByName(shell.node).removeFromParent();
+    for (const name of ['near', 'far'])
     {
-      finalScale = targetSize / maxDimension;
+      const mesh = this[name] = this.boarGroup.getObjectByName(name);
+      mesh.material = this.material;
+      mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.4, 0.2), 1.1); // Room for any step, so it is never measured
     }
-
-    if (finalScale !== 1.0)
-    {
-      this.boarGroup.scale.set(finalScale, finalScale, finalScale);
-      this.boarGroup.updateMatrixWorld(true);
-      box.setFromObject(this.boarGroup);
-    }
-
-    // Store visual bounds for collider creation (before position is set)
-    this.visualSize = box.getSize(new THREE.Vector3());
-    this.visualCenter = box.getCenter(new THREE.Vector3());
-
-    // Check for debug wireframe mode via URL param
-    const urlParams = new URLSearchParams(window.location.search);
-    const debugMode = urlParams.get('debug') === '1';
-
-    // Configure materials - preserve skinning for SkinnedMesh
-    this.boarGroup.traverse((child) =>
-    {
-      if (child.isMesh)
-      {
-        child.visible = true;
-        child.frustumCulled = false;
-        child.castShadow = true;
-        child.receiveShadow = true;
-
-        // Clone material to preserve skinning data
-        const materials = Array.isArray(child.material) ? child.material : [child.material];
-        const newMaterials = materials.map(mat =>
-        {
-          const newMat = mat.clone();
-          newMat.side = THREE.DoubleSide;
-          newMat.needsUpdate = true;
-
-          // Wireframe mode for debug
-          if (debugMode)
-          {
-            newMat.wireframe = true;
-            newMat.transparent = true;
-            newMat.opacity = 0.7;
-          }
-
-          return newMat;
-        });
-
-        child.material = Array.isArray(child.material) ? newMaterials : newMaterials[0];
-      }
-    });
 
     // Set initial position from first waypoint
     const firstWaypoint = path[0];
-    // If waypoint includes explicit Y, use it; otherwise position so bottom is at ground level
-    this.groundYOffset = (firstWaypoint.y !== undefined) ? firstWaypoint.y : -box.min.y;
     this.boarGroup.rotation.order = 'YXZ'; // Heading, then slope, then the death roll
-    this.boarGroup.position.set(firstWaypoint.x, BoarFactory.groundAt(firstWaypoint.x, firstWaypoint.z) + this.groundYOffset, firstWaypoint.z);
+    this.boarGroup.position.set(firstWaypoint.x, BoarFactory.groundAt(firstWaypoint.x, firstWaypoint.z), firstWaypoint.z);
 
     // Add to scene
     this.scene.add(this.boarGroup);
 
-    // Register box collider for collision detection
-    // Using manually tuned box dimensions for best fit
+    // One shell for each bone, so bullets meet the hog in the shape it has at that moment
+    this.colliders = [];
     if (this.impactDetector)
     {
-      // Manual box dimensions (in meters, relative to boarGroup origin)
-      // Adjust these values to fit the boar model:
-      const boxWidth = 0.4; // X - side to side
-      const boxHeight = 0.6; // Y - ground to top of back
-      const boxDepth = 1.2; // Z - nose to tail
-
-      // Box center offset from boarGroup origin (which is at the feet)
-      const centerX = 0.0; // Left/right offset
-      const centerY = 0.5; // Height of box center (half of body height from ground)
-      const centerZ = 0.3; // Forward/backward offset (positive = forward)
-
-      const size = new THREE.Vector3(boxWidth, boxHeight, boxDepth);
-      const localCenter = new THREE.Vector3(centerX, centerY, centerZ);
-
-      console.log(`${LOG_PREFIX} Creating manual box collider: size=(${size.x.toFixed(2)}, ${size.y.toFixed(2)}, ${size.z.toFixed(2)}), center=(${localCenter.x.toFixed(2)}, ${localCenter.y.toFixed(2)}, ${localCenter.z.toFixed(2)})`);
-
-      const boxGeometry = new THREE.BoxGeometry(size.x, size.y, size.z);
-      boxGeometry.translate(localCenter.x, localCenter.y, localCenter.z);
-
-      // Debug: create wireframe mesh to visualize collider (only in debug mode)
-      if (debugMode)
+      const debugMode = new URLSearchParams(window.location.search).get('debug') === '1';
+      const skeleton = this.near.skeleton;
+      for (const shell of BoarFactory.shells)
       {
-        const debugMaterial = new THREE.MeshBasicMaterial(
+        const k = skeleton.bones.findIndex(bone => bone.name === shell.bone);
+        const geometry = shell.geometry.clone().scale(this.size, this.size, this.size);
+        const collider = {
+          bone: skeleton.bones[k],
+          inverse: skeleton.boneInverses[k],
+          handle: this.impactDetector.addMeshFromGeometry(geometry,
+          {
+            type: 'boar',
+            boarObjectId: this.objectId
+          })
+        };
+        if (debugMode)
         {
-          wireframe: true,
-          color: 0x00ff00,
-          depthTest: false
-        });
-        this.debugColliderMesh = new THREE.Mesh(boxGeometry.clone(), debugMaterial);
-        this.debugColliderMesh.renderOrder = 999;
-        // Position at boarGroup's position (will be updated in updateColliderTransform)
-        this.debugColliderMesh.position.copy(this.boarGroup.position);
-        this.debugColliderMesh.quaternion.copy(this.boarGroup.quaternion);
-        this.scene.add(this.debugColliderMesh);
+          collider.outline = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial(
+          {
+            wireframe: true,
+            color: 0x00ff00,
+            depthTest: false
+          }));
+          collider.outline.renderOrder = 999;
+          this.scene.add(collider.outline);
+        }
+        else geometry.dispose();
+        this.colliders.push(collider);
       }
-
-      // Register box collider
-      this.colliderHandle = this.impactDetector.addMeshFromGeometry(boxGeometry,
-      {
-        type: 'boar',
-        boarObjectId: this.objectId
-      });
-
-      this.updateColliderTransform();
     }
 
     // Set up animation mixer if model has animations
@@ -202,15 +151,8 @@ export class Boar
     {
       this.mixer = new THREE.AnimationMixer(this.boarGroup);
 
-      // Find a walking animation (prefer one with 'walk' in name)
-      let walkClip = model.animations.find(clip =>
-        clip.name.toLowerCase().includes('walk')
-      ) || model.animations[0];
-
-      this.action = this.mixer.clipAction(walkClip);
-      // Set animation playback speed to match walking speed multiplier
-      this.action.setEffectiveTimeScale(this.speedMultiplier);
-      this.action.play();
+      this.action = this.mixer.clipAction(THREE.AnimationClip.findByName(model.animations, 'walk'));
+      this.startWalking();
     }
 
     // Path following state
@@ -242,35 +184,36 @@ export class Boar
     this.randomWalk = config.randomWalk !== undefined ? config.randomWalk : true;
   }
 
-  /**
-   * Update collider transform to match boar position and rotation
-   */
+  /** Walk at a pace that keeps the hooves still on the ground. The clip is made for a hog of size 1 at walkingSpeed. */
+  startWalking()
+  {
+    this.action.reset();
+    this.action.time = Math.random() * this.action.getClip().duration; // Out of step with the others
+    this.action.setEffectiveTimeScale(this.speed / (this.config.walkingSpeed * this.size));
+    this.action.play();
+  }
+
+  /** Move the shells for bullets to where the bones are now */
   updateColliderTransform()
   {
-    if (!this.impactDetector || this.colliderHandle < 0) return;
-
-    // Ensure boarGroup's world matrix is up to date
+    if (this.colliders.length === 0) return;
     this.boarGroup.updateMatrixWorld(true);
-
-    // Get current world position and rotation
-    const pos = this.boarGroup.position;
-    const quat = this.boarGroup.quaternion;
-
-    // Update mesh collider transform in impact detector
-    // Geometry is in boarGroup local space, so we transform it using boarGroup's
-    // world position and rotation.
-    this.impactDetector.moveCollider(
-      this.colliderHandle,
-      pos.x, pos.y, pos.z,
-      quat.x, quat.y, quat.z, quat.w
-    );
-
-    // Update debug wireframe mesh position
-    if (this.debugColliderMesh)
+    for (const collider of this.colliders)
     {
-      this.debugColliderMesh.position.copy(pos);
-      this.debugColliderMesh.quaternion.copy(quat);
+      _matrix.multiplyMatrices(collider.bone.matrixWorld, collider.inverse).decompose(_position, _quaternion, _scale);
+      this.impactDetector.moveCollider(collider.handle, _position.x, _position.y, _position.z, _quaternion.x, _quaternion.y, _quaternion.z, _quaternion.w);
+      if (collider.outline)
+      {
+        collider.outline.position.copy(_position);
+        collider.outline.quaternion.copy(_quaternion);
+      }
     }
+  }
+
+  /** @param {boolean} on - Let bullets hit this one */
+  setHittable(on)
+  {
+    for (const collider of this.colliders) this.impactDetector.setColliderEnabled(collider.handle, on);
   }
 
   /**
@@ -350,36 +293,13 @@ export class Boar
     this.boarGroup.rotation.y = 0;
 
     // Update visual position
-    this.boarGroup.position.set(startPos.x, BoarFactory.groundAt(startPos.x, startPos.z) + this.groundYOffset, startPos.z);
+    this.boarGroup.position.set(startPos.x, BoarFactory.groundAt(startPos.x, startPos.z), startPos.z);
 
     // Reset opacity to 0 (will fade in)
-    this.boarGroup.traverse((child) =>
-    {
-      if (child.isMesh && child.material)
-      {
-        const materials = Array.isArray(child.material) ? child.material : [child.material];
-        materials.forEach(mat =>
-        {
-          mat.transparent = true;
-          mat.opacity = 0;
-        });
-      }
-    });
+    this.material.opacity = 0;
 
-    // Re-enable collider
-    if (this.impactDetector && this.colliderHandle >= 0)
-    {
-      this.impactDetector.setColliderEnabled(this.colliderHandle, true);
-    }
-
-    // Restart walking animation with new speed
-    if (this.action)
-    {
-      this.action.reset();
-      // Update animation playback speed to match walking speed multiplier
-      this.action.setEffectiveTimeScale(this.speedMultiplier);
-      this.action.play();
-    }
+    this.setHittable(true);
+    if (this.action) this.startWalking();
 
     // Update collider transform
     this.updateColliderTransform();
@@ -405,21 +325,7 @@ export class Boar
         this.fadeInProgress += dt / this.fadeInDuration;
         if (this.fadeInProgress > 1) this.fadeInProgress = 1;
 
-        // Fade in opacity
-        const opacity = this.fadeInProgress;
-
-        this.boarGroup.traverse((child) =>
-        {
-          if (child.isMesh && child.material)
-          {
-            const materials = Array.isArray(child.material) ? child.material : [child.material];
-            materials.forEach(mat =>
-            {
-              mat.transparent = true;
-              mat.opacity = opacity;
-            });
-          }
-        });
+        this.material.opacity = this.fadeInProgress;
 
         // Update collider transform during fade-in so boar can be hit while respawning
         this.updateColliderTransform();
@@ -447,9 +353,8 @@ export class Boar
         // Roll onto side (rotate around Z axis by 90 degrees, random direction)
         this.boarGroup.rotation.z = t * (Math.PI / 2) * this.deathRollDirection;
 
-        // Slight drop as it falls (but keep it above ground)
-        const dropAmount = t * 0.05; // Small drop for realism
-        this.boarGroup.position.y = BoarFactory.groundAt(this.boarGroup.position.x, this.boarGroup.position.z) + this.groundYOffset - dropAmount;
+        // The roll is about the feet, so lift it by half its width to lie on the ground and not in it
+        this.boarGroup.position.y = BoarFactory.groundAt(this.boarGroup.position.x, this.boarGroup.position.z) + Math.sin(t * Math.PI / 2) * HALF_WIDTH * this.size;
 
         // Update collider during death animation
         this.updateColliderTransform();
@@ -460,21 +365,7 @@ export class Boar
         this.fadeOutProgress += dt / this.fadeOutDuration;
         if (this.fadeOutProgress > 1) this.fadeOutProgress = 1;
 
-        // Fade out opacity
-        const opacity = 1.0 - this.fadeOutProgress;
-
-        this.boarGroup.traverse((child) =>
-        {
-          if (child.isMesh && child.material)
-          {
-            const materials = Array.isArray(child.material) ? child.material : [child.material];
-            materials.forEach(mat =>
-            {
-              mat.transparent = true;
-              mat.opacity = opacity;
-            });
-          }
-        });
+        this.material.opacity = 1 - this.fadeOutProgress;
 
         // Respawn when fully faded out
         if (this.fadeOutProgress >= 1)
@@ -599,7 +490,7 @@ export class Boar
       this.position.addScaledVector(moveDir, moveDistance);
 
       // Update boar group position and rotation
-      this.boarGroup.position.set(this.position.x, BoarFactory.groundAt(this.position.x, this.position.z) + this.groundYOffset, this.position.z);
+      this.boarGroup.position.set(this.position.x, BoarFactory.groundAt(this.position.x, this.position.z), this.position.z);
       this.boarGroup.rotation.y = this.facingAngle;
       // Nose up or down with the slope (the model faces +Z)
       const fx = Math.sin(this.facingAngle) * 0.5,
@@ -632,21 +523,15 @@ export class Boar
       this.respawnTimeout = null;
     }
 
-    // Remove mesh collider from impact detector
-    if (this.impactDetector && this.colliderHandle >= 0)
+    for (const collider of this.colliders)
     {
-      this.impactDetector.removeCollider(this.colliderHandle);
-      this.colliderHandle = -1;
+      this.impactDetector.removeCollider(collider.handle);
+      if (!collider.outline) continue;
+      collider.outline.removeFromParent();
+      collider.outline.geometry.dispose();
+      collider.outline.material.dispose();
     }
-
-    // Remove debug collider mesh from scene
-    if (this.debugColliderMesh)
-    {
-      this.scene.remove(this.debugColliderMesh);
-      if (this.debugColliderMesh.geometry) this.debugColliderMesh.geometry.dispose();
-      if (this.debugColliderMesh.material) this.debugColliderMesh.material.dispose();
-      this.debugColliderMesh = null;
-    }
+    this.colliders = [];
 
     if (this.mixer)
     {
@@ -654,29 +539,11 @@ export class Boar
       this.mixer.uncacheRoot(this.boarGroup);
     }
 
-    if (this.boarGroup)
-    {
-      this.scene.remove(this.boarGroup);
-
-      this.boarGroup.traverse((child) =>
-      {
-        if (child.isMesh)
-        {
-          if (child.geometry) child.geometry.dispose();
-          if (child.material)
-          {
-            if (Array.isArray(child.material))
-            {
-              child.material.forEach(m => m.dispose());
-            }
-            else
-            {
-              child.material.dispose();
-            }
-          }
-        }
-      });
-    }
+    // The shapes are shared with the other hogs and belong to the model
+    this.boarGroup.removeFromParent();
+    this.near.skeleton.dispose();
+    this.far.skeleton.dispose();
+    this.material.dispose();
   }
 }
 
@@ -703,6 +570,15 @@ export class BoarFactory
   /** @type {Object|null} */
   static impactDetector = null;
 
+  /** @type {Object|null} Landscape uniforms, for the sun and clouds */
+  static uniforms = null;
+
+  /** @type {Array<{node: string, bone: string, geometry: THREE.BufferGeometry}>} What bullets hit, one piece per bone */
+  static shells = [];
+
+  /** Draw bristles on the closer ones. Off at low quality. */
+  static fur = true;
+
   /** @type {number} */
   static nextObjectId = 1000; // Start at 1000 to avoid collisions with other object types
 
@@ -710,10 +586,11 @@ export class BoarFactory
    * Initialize factory with pre-loaded model
    * @param {THREE.Scene} scene - Three.js scene
    * @param {Object} config - Configuration from Config.BOAR_CONFIG
-   * @param {Object} preloadedModel - Pre-loaded model from ModelManager {scene, animations}
+   * @param {Object} preloadedModel - Pre-loaded model from ModelManager {scene, animations}, made by tools/make_hog.py
    * @param {Object} impactDetector - Impact detector for collision registration
+   * @param {Object} uniforms - Landscape uniforms, for the sun and clouds
    */
-  static init(scene, config, preloadedModel, impactDetector)
+  static init(scene, config, preloadedModel, impactDetector, uniforms)
   {
     if (BoarFactory.model)
     {
@@ -724,8 +601,57 @@ export class BoarFactory
     BoarFactory.config = config;
     BoarFactory.model = preloadedModel;
     BoarFactory.impactDetector = impactDetector;
+    BoarFactory.uniforms = uniforms;
+    BoarFactory.shells = preloadedModel.scene.children.filter(node => node.name.startsWith('hit_')).map(node => (
+    {
+      node: node.name,
+      bone: node.name.slice(4),
+      geometry: node.geometry
+    }));
 
     console.log(`${LOG_PREFIX} Factory initialized`);
+  }
+
+  /** Coarse dull bristles, with glossy eyes and a damp nose. Each hog has its own, for its color and fading. */
+  static createMaterial()
+  {
+    return weather(new THREE.MeshStandardMaterial(
+    {
+      vertexColors: true,
+      side: THREE.DoubleSide, // Bristles are seen from both sides
+      metalness: 0
+    }), BoarFactory.uniforms,
+    {
+      key: 'hog',
+      surface: `
+        // Fades by leaving out pixels, so it never shows its insides
+        if (opacity < 1.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= opacity) discard;
+        // Alpha is 1 on hair and 0 on the bare parts, which keep their own color
+        float hair = smoothstep(0.3, 0.7, vColor.a);
+        diffuseColor.rgb = mix(vColor.rgb, diffuseColor.rgb, hair);
+        float strand = texture2D(uNoise, vec2((vHog.x + vHog.y) * 5.0, vHog.z * 0.9)).r;
+        diffuseColor.rgb *= mix(1.0, 0.60 + 0.80 * strand, hair);
+        // Light gets through the hair around the outline
+        float edge = 1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition)));
+        diffuseColor.rgb *= 1.0 + 0.5 * hair * edge * edge * edge;
+        rough = mix(0.24, 0.78, hair);`,
+      extend: (shader) =>
+      {
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nvarying vec3 vHog;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHog = position;');
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nvarying vec3 vHog;')
+          // Hair takes the light of the body under it, whichever way a lock is turned
+          .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
+      }
+    });
+  }
+
+  /** @param {boolean} on - Draw bristles on the closer ones */
+  static setFur(on)
+  {
+    BoarFactory.fur = on;
   }
 
   /**
@@ -769,18 +695,7 @@ export class BoarFactory
     // Start with fade-in animation
     boar.state = 'respawning';
     boar.fadeInProgress = 0;
-    boar.boarGroup.traverse((child) =>
-    {
-      if (child.isMesh && child.material)
-      {
-        const materials = Array.isArray(child.material) ? child.material : [child.material];
-        materials.forEach(mat =>
-        {
-          mat.transparent = true;
-          mat.opacity = 0;
-        });
-      }
-    });
+    boar.material.opacity = 0;
 
     return boar;
   }
@@ -795,6 +710,8 @@ export class BoarFactory
     for (const boar of BoarFactory.boars)
     {
       boar.update(dt);
+      boar.near.visible = BoarFactory.fur && boar.boarGroup.position.z > -FUR_RANGE;
+      boar.far.visible = !boar.near.visible;
     }
   }
 
@@ -1037,6 +954,8 @@ export class BoarFactory
     }
     BoarFactory.boars = [];
     BoarFactory.model = null;
+    BoarFactory.shells = [];
+    BoarFactory.uniforms = null;
     BoarFactory.scene = null;
     BoarFactory.config = null;
     BoarFactory.impactDetector = null;

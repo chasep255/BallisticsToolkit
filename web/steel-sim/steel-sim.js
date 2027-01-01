@@ -856,7 +856,8 @@ class SteelSimulator
       if (boarModel)
       {
         BoarFactory.groundAt = (x, z) => this.landscape.getHeightAt(x, z);
-        BoarFactory.init(this.scene, Config.BOAR_CONFIG, boarModel, this.impactDetector);
+        BoarFactory.setFur(this.quality.level.fur);
+        BoarFactory.init(this.scene, Config.BOAR_CONFIG, boarModel, this.impactDetector, this.landscape.uniforms);
 
         // Create boars that spawn at random locations and do random walk
         const boarCount = Config.BOAR_CONFIG.count || 3;
@@ -2102,6 +2103,7 @@ class SteelSimulator
     this.landscape.setQuality(level);
     BermFactory.setRockShare(level.rocks);
     PrairieDogFactory.setFur(level.fur);
+    BoarFactory.setFur(level.fur);
     SteelTargetFactory.setLinkSides(level.linkSides);
     this.compositionRenderer.setPixelRatioLimit(level.pixelRatio);
     this.scope.setQuality(level);
@@ -2398,11 +2400,8 @@ class SteelSimulator
               // Kill the boar
               boar.die();
 
-              // Disable this collider so it won't block future shots
-              if (boar.colliderHandle >= 0)
-              {
-                this.impactDetector.setColliderEnabled(boar.colliderHandle, false);
-              }
+              // Let later shots pass through it
+              boar.setHittable(false);
             }
 
             // Update HUD with hit status

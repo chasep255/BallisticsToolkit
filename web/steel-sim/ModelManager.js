@@ -21,7 +21,7 @@ const MODEL_MANIFEST = {
   // Wild boar model (with walking animation)
   wild_boar:
   {
-    path: '../models/wild_boar.glb'
+    path: '../models/hog.glb'
   }
 };
 

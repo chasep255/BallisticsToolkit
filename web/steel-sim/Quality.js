@@ -12,7 +12,7 @@ const LEVELS = {
     brush: 1,
     treeDetail: 1,
     rocks: 1, // Share of the loose rocks on the berms
-    fur: true, // On the closer prairie dogs
+    fur: true, // On the closer prairie dogs and hogs
     linkSides: [12, 5], // Chain link mesh: steps around the oval, sides of the wire
     terrainStep: 1, // Use every n-th ground grid line
     fineSky: true,

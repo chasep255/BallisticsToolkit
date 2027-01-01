@@ -38,6 +38,9 @@ import
 }
 from './RackShadows.js';
 
+const CHAIN_SPREAD = 0.30; // Sideways run of a chain for each meter it climbs
+const EYE_BOLT_GAP = 0.04; // m, from an eye bolt to halfway to the next plate, or to the post
+
 /** Steel bar between two points, in world meters */
 export function bar(from, to, radius, sides = 12)
 {
@@ -69,7 +72,6 @@ export class TargetRack
    * @param {Object} options - Configuration options
    * @param {{x:number,y:number,z:number}} options.bottomLeft - Bottom-left corner in meters
    * @param {{x:number,y:number,z:number}} options.topRight - Top-right corner in meters
-   * @param {number} options.outwardOffset - Outward offset for chain anchors in meters (default 0)
    * @param {THREE.Scene} options.scene - Three.js scene to add meshes to (required)
    */
   constructor(options)
@@ -78,7 +80,6 @@ export class TargetRack
     {
       bottomLeft,
       topRight,
-      outwardOffset = 0, // Default 0 meters
       scene
     } = options;
 
@@ -113,7 +114,6 @@ export class TargetRack
 
     this.targets = []; // Array of SteelTarget instances
     this.frameMeshes = []; // One per bar, for impacts. Drawn as one merged mesh by the factory
-    this.outwardOffset = outwardOffset; // Store default outward offset for all targets
   }
 
   /**
@@ -124,7 +124,6 @@ export class TargetRack
    * @param {number} options.height - Height in meters (required)
    * @param {number} options.thickness - Thickness in meters (default from config)
    * @param {boolean} options.isOval - True for oval shape (default false)
-   * @param {number} options.outwardOffset - Outward offset for chain anchors (defaults to rack's)
    */
   addTarget(options)
   {
@@ -133,8 +132,7 @@ export class TargetRack
       width,
       height,
       thickness = 0.5,
-      isOval = false,
-      outwardOffset = this.outwardOffset
+      isOval = false
     } = options;
 
     if (width === undefined || width === null) throw new Error('Width is required');
@@ -147,7 +145,6 @@ export class TargetRack
       height,
       thickness,
       isOval,
-      outwardOffset,
       steelTarget: null
     });
   }
@@ -183,7 +180,7 @@ export class TargetRack
         thickness: targetConfig.thickness,
         isOval: targetConfig.isOval,
         beamHeight: this.beamY,
-        outwardOffset: targetConfig.outwardOffset,
+        outwardOffset: this.chainSpread(targetConfig),
         scene: this.scene
       });
     }
@@ -191,6 +188,26 @@ export class TargetRack
     this.buildFrame();
   }
 
+
+  /**
+   * How far out each chain runs on its way up to the beam, so a pair hangs in a V. Plates that
+   * hang close together get a steeper one, which keeps their eye bolts apart.
+   * @private
+   * @returns {number} Meters, per side
+   */
+  chainSpread(
+  {
+    width,
+    height,
+    isOval
+  })
+  {
+    // Same places on the plate as SteelTarget uses
+    const attachX = isOval ? width / 2 * Math.SQRT1_2 : width / 3,
+      attachY = isOval ? width / 2 * Math.SQRT1_2 : height / 2;
+    const room = this.width / this.targets.length / 2 - EYE_BOLT_GAP - attachX;
+    return Math.max(0, Math.min(CHAIN_SPREAD * (this.beamY - this.center.y - attachY), room));
+  }
 
   /**
    * Lay out the bars of the frame: beam, two posts, and a brace running back from each post

@@ -64,7 +64,7 @@ export class SteelTarget
    * @param {boolean} options.isOval - True for oval shape, false for rectangle (default false)
    * @param {number} options.beamHeight - Height of overhead beam in meters
    * @param {number} options.attachmentAngle - Angle in radians for oval attachment point
-   * @param {number} options.outwardOffset - Outward offset for chain anchors in meters
+   * @param {number} options.outwardOffset - How much wider apart the chains are at the beam than at the plate, per side, in meters
    * @param {THREE.Scene} options.scene - Three.js scene (required)
    */
   constructor(options)
@@ -134,12 +134,12 @@ export class SteelTarget
     const rightWorldAttach = this.steelTarget.localToWorld(rightLocalAttach);
 
     const leftWorldFixed = new btk.Vector3D(
-      leftWorldAttach.x + this.outwardOffset,
+      leftWorldAttach.x - this.outwardOffset,
       beamHeight - eyeDrop(),
       leftWorldAttach.z
     );
     const rightWorldFixed = new btk.Vector3D(
-      rightWorldAttach.x - this.outwardOffset,
+      rightWorldAttach.x + this.outwardOffset,
       beamHeight - eyeDrop(),
       rightWorldAttach.z
     );

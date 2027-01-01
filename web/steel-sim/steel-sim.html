@@ -305,13 +305,13 @@
             Multiple target racks positioned from 100 to 1760 yards (1 mile) with various target sizes and configurations. Targets include both rectangular and oval shapes with sizes ranging from ~2" chips up to large ~6‑ft gongs, roughly spanning 0.5–2+ MOA depending on distance and rack configuration.<br><br>
             
             <strong>Reactive Targets:</strong><br>
-            - <strong>Texas Star</strong> (150 and 500 yd): five plates on a free wheel. A plate you hit drops off, which leaves the wheel out of balance and swinging<br>
+            - <strong>Texas Star</strong> (150 and 300 yd): five plates on a free wheel. A plate you hit drops off, which leaves the wheel out of balance and swinging<br>
             - <strong>Dueling Tree</strong> (150 yd): six paddles that swing round the post to the other side when hit<br>
             - <strong>Plate Rack</strong> (300 yd): six plates on a bottom hinge that fall flat<br>
             - <strong>Spinner</strong> (400 yd): a big plate below and a small one above on one pivot. One hit only rocks it; time several to send it over the top<br>
             - Plates that drop or fall come back after the <strong>Plate Reset</strong> time (20 seconds by default)<br><br>
             <strong>Target Physics:</strong><br>
-            - Hanging targets swing from two chains (damped springs: 10,000 N/m, 200 N·s/m damping)<br>
+            - Hanging targets swing from two chains in a V (damped springs: 10,000 N/m, 200 N·s/m damping)<br>
             - Chains cannot pass through each other: a spinning plate winds them up, and they unwind again<br>
             - Bullet impacts transfer momentum to targets<br>
             - Center hits cause mostly linear motion; edge hits create rotation<br>
@@ -338,8 +338,9 @@
             
             <strong>Boars:</strong><br>
             - Spawn randomly between 150 and 1200 yards<br>
-            - Walk randomly across the range, avoiding obstacles<br>
-            - When hit: fade out animation and respawn at new random locations<br>
+            - Walk randomly across the range, avoiding obstacles. They differ in size, color, and pace<br>
+            - The hit area follows the body, head, and each leg as it walks, so a shot under the belly is a miss<br>
+            - When hit: fall over, fade out, and respawn at new random locations<br>
           </div>
         </div>
         
@@ -393,7 +394,7 @@
             - Very strong wind reduces mirage visibility (turbulence breaks up pattern)<br>
             - Focus short of the target to bring up the mirage in the air between<br>
             - Also includes depth-of-field blur based on focus distance<br>
-            - Toward the edge of the scope the picture bends, softens and picks up a little color fringing, like real glass. The middle half is untouched, so aiming near the crosshair is exact; for long holds out near the edge, dial instead<br>
+            - Toward the edge of the scope the picture bends and picks up a slight color fringe, like real glass. The middle half is untouched, so aiming near the crosshair is exact; for long holds out near the edge, dial instead<br>
             - Focus distance is set using <kbd>F</kbd> or <kbd>Right-click</kbd> (displayed when Range Finder is enabled)<br>
             - Increases GPU load; turn off on low-power devices<br><br>
 

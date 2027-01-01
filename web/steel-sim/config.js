@@ -170,11 +170,10 @@ export function initConfig()
   // ===== WILD BOAR CONFIGURATION =====
   Config.BOAR_CONFIG = {
     count: 5, // Number of active boars to maintain
-    walkingSpeed: 0.8, // Walking speed in m/s
+    walkingSpeed: 0.8, // m/s, the speed the walk in tools/make_hog.py is made for
     turnSpeed: Math.PI / 2, // Turn rate in radians per second (90°/s)
     waypointReachThreshold: 0.5, // Distance to consider waypoint reached (meters)
     loopPath: true, // Whether to loop path or stop at end
-    scale: 1.0, // Model scale factor (1.0 = no scaling)
     minRange: btk.Conversions.yardsToMeters(150), // Minimum spawn range (150 yards)
     maxRange: btk.Conversions.yardsToMeters(1200) // Maximum spawn range (1200 yards)
   };
@@ -868,8 +867,8 @@ export function initConfig()
       }
     },
     {
-      x: btk.Conversions.yardsToMeters(18.5),
-      z: btk.Conversions.yardsToMeters(-500),
+      x: btk.Conversions.yardsToMeters(16),
+      z: btk.Conversions.yardsToMeters(-300),
       berm: 'dumped',
       rackWidth: 1.9, // meters
       rackHeight: 2.6,
