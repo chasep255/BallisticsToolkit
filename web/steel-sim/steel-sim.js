@@ -311,7 +311,9 @@ class SteelSimulator
       }, // For three-finger dial adjustment
       touchStartTime: 0,
       touchMoved: false,
+      aiming: false, // This touch aims and fires: it began anywhere but on the dial
       onScope: false, // This touch began on the scope
+      canFire: false, // A tap here fires. Not right beside the dial, where it is more likely a missed button
       activeDialAction: null, // For dial button hold-to-repeat
       focusTriggered: false // Track if long-press focus has been triggered for this touch
     };
@@ -1767,11 +1769,13 @@ class SteelSimulator
 
     // Store start position and time for all touches (for dial buttons too)
     this.touchState.active = true;
+    this.touchState.aiming = !!this.scope; // The empty space around the scope works too, so a thumb need not cover the view
     this.touchState.onScope = onScope; // Set immediately for long-press detection
+    this.touchState.canFire = onScope || (!!this.scope && !this.hud.isOnPanel(norm.x, norm.y));
     this.touchState.activeDialAction = null;
 
-    // Prevent default iOS long-press context menu when touching a scope
-    if (onScope)
+    // Prevent scrolling and the iOS long-press context menu while aiming
+    if (this.touchState.aiming)
     {
       event.preventDefault();
     }
@@ -1798,8 +1802,8 @@ class SteelSimulator
   {
     if (!this.touchState.active) return;
 
-    // If not touching a scope or dial, allow browser default behavior
-    if (!this.touchState.onScope && this.touchState.activeDialAction === null)
+    // If not aiming or on the dial, allow browser default behavior
+    if (!this.touchState.aiming && this.touchState.activeDialAction === null)
     {
       return;
     }
@@ -1810,7 +1814,7 @@ class SteelSimulator
     const touches = event.touches;
     if (touches.length === 0) return;
 
-    if (!this.touchState.onScope) return;
+    if (!this.touchState.aiming) return;
     const scopeObj = this.scope;
 
     if (touches.length >= 2)
@@ -1859,7 +1863,7 @@ class SteelSimulator
   onTouchEnd(event)
   {
     // Only prevent default if we were interacting with something
-    if (this.touchState.onScope || this.touchState.activeDialAction !== null)
+    if (this.touchState.aiming || this.touchState.activeDialAction !== null)
     {
       event.preventDefault();
     }
@@ -1876,7 +1880,7 @@ class SteelSimulator
 
     if (!this.touchState.active) return;
 
-    // Check for tap on scope to fire (under duration AND minimal movement)
+    // Check for a tap to fire (under duration AND minimal movement)
     // Note: Long-press focus is handled in onTouchMove, not here
     const elapsed = performance.now() - this.touchState.touchStartTime;
     const TAP_MAX_DURATION = 200; // milliseconds
@@ -1893,9 +1897,9 @@ class SteelSimulator
       // Only fire if it was a quick tap (not a long-press that already triggered focus)
       if (elapsed < TAP_MAX_DURATION && distanceFromStart <= TAP_MAX_DISTANCE && !this.touchState.focusTriggered)
       {
-        if (this.touchState.onScope)
+        if (this.touchState.canFire)
         {
-          // Quick tap on the scope with minimal movement - fire!
+          // Quick tap with minimal movement - fire!
           this.fireFromScope();
         }
       }
@@ -1903,7 +1907,9 @@ class SteelSimulator
 
     // Reset touch state
     this.touchState.active = false;
+    this.touchState.aiming = false;
     this.touchState.onScope = false;
+    this.touchState.canFire = false;
     this.touchState.touchMoved = false;
     this.touchState.focusTriggered = false;
     this.touchState.lastPinchDistance = 0; // Reset pinch distance

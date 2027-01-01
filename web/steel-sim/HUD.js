@@ -384,6 +384,19 @@ export class HUD
     return dy > 0 ? 'dialUp' : 'dialDown';
   }
 
+  /** On the readouts, or on the dial or close beside it, where a tap is not meant to fire */
+  isOnPanel(normX, normY)
+  {
+    if (!this.where) return false;
+    const
+    {
+      card,
+      dial
+    } = this.where;
+    if (Math.hypot(normX - dial.x, normY - dial.y) < dial.diameter / 2 * 1.25) return true;
+    return Math.abs(normX - card.x) < card.width / 2 && Math.abs(normY - card.y) < card.width * CARD_SHAPE / 2;
+  }
+
   setVisible(visible)
   {
     this.card.mesh.visible = visible;
