@@ -361,12 +361,15 @@ def walk(frames=32):
     turns['earL'] = 0.10 * np.sin(beat + 1.4)
     turns['earR'] = 0.10 * np.sin(beat + 2.2)
     print('walk: stride', round(stride, 3), 'm, legs over-reach by', round(float(worst) * 1000, 1), 'mm')
-    return times * CYCLE, turns, bob(times)
+    spin = {n: np.stack([np.sin(a / 2), 0 * a, 0 * a, np.cos(a / 2)], 1) for n, a in turns.items() if n != 'body'}
+    return 'walk', times * CYCLE, spin, {'body': BONES[0][2] + np.outer(bob(times), V(0, 1, 0))}
 
 
 # ---- File ----
 
-def write(skinned, shells, clip):
+def write(out, bones, skinned, shells, clips):
+    """A skinned model. clips: (name, times, {bone: turns as quaternions}, {bone: positions})"""
+    names = [b[0] for b in bones]
     blob, views, accessors, meshes, nodes = b'', [], [], [], []
 
     def add(data, kind, comp, target=None, **more):
@@ -378,13 +381,13 @@ def write(skinned, shells, clip):
         return len(accessors) - 1
 
     points = lambda v: add(v.astype('<f4'), 'VEC3', 5126, 34962, min=v.astype('<f4').min(0).tolist(), max=v.astype('<f4').max(0).tolist())
-    for i, (name, parent, at) in enumerate(BONES):
-        origin = BONES[NAMES.index(parent)][2] if parent else V(0, 0, 0)
-        children = [k for k, b in enumerate(BONES) if b[1] == name]
+    for i, (name, parent, at) in enumerate(bones):
+        origin = bones[names.index(parent)][2] if parent else V(0, 0, 0)
+        children = [k for k, b in enumerate(bones) if b[1] == name]
         nodes.append(dict(name=name, translation=(at - origin).tolist(), **(dict(children=children) if children else {})))
-    inverse = np.tile(np.eye(4), (len(BONES), 1, 1))
-    for i, b in enumerate(BONES): inverse[i, 3, :3] = -b[2]  # Column order
-    skin = dict(joints=list(range(len(BONES))), skeleton=0, inverseBindMatrices=add(inverse.reshape(-1, 16).astype('<f4'), 'MAT4', 5126))
+    inverse = np.tile(np.eye(4), (len(bones), 1, 1))
+    for i, b in enumerate(bones): inverse[i, 3, :3] = -b[2]  # Column order
+    skin = dict(joints=list(range(len(bones))), skeleton=0, inverseBindMatrices=add(inverse.reshape(-1, 16).astype('<f4'), 'MAT4', 5126))
     roots = [0]
     for name, v, n, c, f, j, w in skinned:
         share = np.round(w * 255).astype(int)
@@ -400,23 +403,21 @@ def write(skinned, shells, clip):
         meshes.append(dict(name='hit ' + name, primitives=[dict(attributes=dict(POSITION=points(v)), indices=add(f.reshape(-1).astype('<u4'), 'SCALAR', 5125, 34963))]))
         roots.append(len(nodes))
         nodes.append(dict(name='hit ' + name, mesh=len(meshes) - 1))
-    times, turns, bob = clip
-    clock = add(times.astype('<f4'), 'SCALAR', 5126, min=[0.0], max=[float(np.float32(times[-1]))])
-    samplers, channels = [], []
-
-    def key(bone, path, data, kind):
-        samplers.append(dict(input=clock, output=add(data.astype('<f4'), kind, 5126), interpolation='LINEAR'))
-        channels.append(dict(sampler=len(samplers) - 1, target=dict(node=NAMES.index(bone), path=path)))
-
-    for bone, a in turns.items():
-        if bone != 'body': key(bone, 'rotation', np.stack([np.sin(a / 2), 0 * a, 0 * a, np.cos(a / 2)], 1), 'VEC4')
-    key('body', 'translation', BONES[0][2] + np.outer(bob, V(0, 1, 0)), 'VEC3')
+    animations = []
+    for title, times, turns, moves in clips:
+        clock = add(times.astype('<f4'), 'SCALAR', 5126, min=[float(np.float32(times[0]))], max=[float(np.float32(times[-1]))])
+        samplers, channels = [], []
+        for path, kind, keys in (('rotation', 'VEC4', turns), ('translation', 'VEC3', moves)):
+            for bone, data in keys.items():
+                samplers.append(dict(input=clock, output=add(np.asarray(data).astype('<f4'), kind, 5126), interpolation='LINEAR'))
+                channels.append(dict(sampler=len(samplers) - 1, target=dict(node=names.index(bone), path=path)))
+        animations.append(dict(name=title, samplers=samplers, channels=channels))
     blob += b'\0' * (-len(blob) % 4)
-    doc = json.dumps(dict(asset=dict(version='2.0', generator='make_hog.py'), scene=0, scenes=[dict(nodes=roots)], nodes=nodes, meshes=meshes, skins=[skin],
-                          animations=[dict(name='walk', samplers=samplers, channels=channels)], accessors=accessors, bufferViews=views,
+    doc = json.dumps(dict(asset=dict(version='2.0', generator='Ballistics Toolkit'), scene=0, scenes=[dict(nodes=roots)], nodes=nodes, meshes=meshes, skins=[skin],
+                          animations=animations, accessors=accessors, bufferViews=views,
                           buffers=[dict(byteLength=len(blob))]), separators=(',', ':')).encode()
     doc += b' ' * (-len(doc) % 4)
-    OUT.write_bytes(struct.pack('<III', 0x46546C67, 2, 28 + len(doc) + len(blob)) + struct.pack('<II', len(doc), 0x4E4F534A) + doc +
+    out.write_bytes(struct.pack('<III', 0x46546C67, 2, 28 + len(doc) + len(blob)) + struct.pack('<II', len(doc), 0x4E4F534A) + doc +
                     struct.pack('<II', len(blob), 0x004E4942) + blob)
 
 
@@ -497,7 +498,7 @@ def main():
         v, f, far_v, far_f = skin.result()
         near, far = run.submit(dress, v, f, 15000), run.submit(dress, far_v, far_f, 0)
         near, far = near.result(), far.result()
-    write([('near', *near), ('far', *far)], hit, walk())
+    write(OUT, BONES, [('near', *near), ('far', *far)], hit, [walk()])
     print('wrote', OUT.name, OUT.stat().st_size // 1024, 'KB; near', len(near[3]), 'far', len(far[3]), 'hit', sum(len(h[2]) for h in hit), 'triangles in', len(hit), 'shells; height', round(float(v[:, 1].max()), 3), 'length',
           round(float(v[:, 2].max() - v[:, 2].min()), 3))
 

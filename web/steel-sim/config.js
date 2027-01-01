@@ -33,7 +33,8 @@ export const DEFAULT_PARAMS = {
   bdc: true,
   flyWithBullet: false,
   hogs: true,
-  prairieDogs: true
+  prairieDogs: true,
+  zombies: false
 };
 
 /**
@@ -176,6 +177,27 @@ export function initConfig()
     loopPath: true, // Whether to loop path or stop at end
     minRange: btk.Conversions.yardsToMeters(150), // Minimum spawn range (150 yards)
     maxRange: btk.Conversions.yardsToMeters(1200) // Maximum spawn range (1200 yards)
+  };
+
+  // ===== ZOMBIE CONFIGURATION =====
+  Config.ZOMBIE_CONFIG = {
+    count: 6, // How many are on the range at a time
+    walkingSpeed: 0.65, // m/s, the speed the clip in tools/make_zombie.py is made for
+    turnSpeed: 0.9, // rad/s
+    burstChance:
+    {
+      body: 0.45,
+      head: 0.25,
+      limb: 0.15
+    }, // How often it flies apart when hit there
+    armChance: 0.35, // How often a shot to the chest takes an arm off
+    minRange: btk.Conversions.yardsToMeters(150), // Where they come up
+    maxRange: btk.Conversions.yardsToMeters(800),
+    endRange: btk.Conversions.yardsToMeters(50), // Closer than this they fade and start over
+    spread: btk.Conversions.yardsToMeters(18), // To each side of the middle of the range
+    riseSeconds: 3,
+    lieSeconds: 5, // Before a dead one fades
+    limbSeconds: 10 // Before a loose piece is gone
   };
 
   // ===== WIND GENERATOR CONFIGURATION =====

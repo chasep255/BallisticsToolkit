@@ -176,6 +176,10 @@
         <label for="prairieDogs" title="Enable prairie dogs on the range">Prairie Dogs</label>
         <input type="checkbox" id="prairieDogs" checked>
       </div>
+      <div class="param-item">
+        <label for="zombies" title="Enable zombies that walk up the range at you. Cartoon gore.">Zombies</label>
+        <input type="checkbox" id="zombies">
+      </div>
       <div class="param-item" style="display: flex; align-items: center;">
         <a href="#" id="resetDefaults" style="color: #007bff; text-decoration: none; font-size: 13px; cursor: pointer;" title="Reset all parameters to default values">Reset to Defaults</a>
       </div>
@@ -327,7 +331,7 @@
             - A soft thud instead of a clank means dirt. It is too quiet to hear far away<br>
             - The roll after the shot is the bullet's sonic crack coming back off the ground and hills. It dies away once the bullet stops, or drops below the speed of sound<br><br>
             <strong>Hunting Mode:</strong><br>
-            - Enable via the "Hogs" and "Prairie Dogs" checkboxes in settings<br>
+            - Enable via the "Hogs", "Prairie Dogs", and "Zombies" checkboxes in settings<br>
             - Press <strong>Restart</strong> for the change to take effect<br><br>
             
             <strong>Prairie Dogs:</strong><br>
@@ -340,7 +344,13 @@
             - Spawn randomly between 150 and 1200 yards<br>
             - Walk randomly across the range, avoiding obstacles. They differ in size, color, and pace<br>
             - The hit area follows the body, head, and each leg as it walks, so a shot under the belly is a miss<br>
-            - When hit: fall over, fade out, and respawn at new random locations<br>
+            - When hit: fall over, fade out, and respawn at new random locations<br><br>
+
+            <strong>Zombies:</strong><br>
+            - Off by default. Cartoon gore with green blood<br>
+            - Climb out of the ground between 150 and 800 yards and shamble toward you, around the racks and berms<br>
+            - Any hit puts one down. Heads, arms, and legs come off where they are hit, and sometimes the whole zombie blows apart<br>
+            - Any that get within 50 yards fade out and start over downrange<br>
           </div>
         </div>
         
@@ -418,9 +428,9 @@
             - After impact, the view holds on the impact point briefly, then returns to the normal rifle scope view<br>
             - The reticle, BDC, and range finder readout are hidden while this mode is active<br><br>
             
-            <strong>Hogs &amp; Prairie Dogs:</strong><br>
+            <strong>Hogs, Prairie Dogs &amp; Zombies:</strong><br>
             - Toggle via separate checkboxes in the settings bar<br>
-            - Enable or disable each animal type independently<br>
+            - Enable or disable each type independently<br>
             - Must restart game for changes to take effect<br>
             - Increases GPU load; turn off on low-power devices<br><br>
             

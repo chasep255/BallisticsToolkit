@@ -114,9 +114,9 @@ export class DustCloudFactory
    * @param {Object} options
    * @param {THREE.Vector3} options.position - World position in meters
    * @param {Object} options.color - {r, g, b} 0-255
-   * @param {string} options.kind - 'dirt', 'splash' (lead on steel), 'chips' or 'mist'
+   * @param {string} options.kind - 'dirt', 'splash' (lead on steel), 'chips', 'mist' or 'gore'
    * @param {number} options.size - Scale, 1 = a rifle bullet into dry ground
-   * @param {THREE.Vector3} [options.normal] - Surface normal, up by default
+   * @param {THREE.Vector3} [options.normal] - Surface normal, up by default. For gore, the way the bullet was going
    * @param {Object} [options.paint] - Paint knocked off by a splash, {r, g, b} 0-255
    */
   static create(options)
@@ -167,6 +167,29 @@ export class DustCloudFactory
         emit(position, v, between(0.006, 0.018) * size, 0, between(0.3, 0.8), rgb, 1, 1, 1);
       }
       for (let i = 0; i < 4; i++) emit(position, n.clone().multiplyScalar(between(0.4, 1.4)), 0.035 * size, 0.26 * size, between(0.4, 1.0), rgb, 0.4, 0, 0);
+    }
+    else if (kind === 'gore')
+    {
+      // Most leaves with the bullet, some comes back, and it all rains down
+      const dark = rgb.clone().multiplyScalar(0.35);
+      for (let i = 0; i < 14; i++)
+      {
+        const v = new THREE.Vector3(bell() * 0.7, bell() * 0.6 + 0.9, bell() * 0.7).addScaledVector(n, between(-1.2, 3.5)).multiplyScalar(size);
+        emit(position, v, between(0.05, 0.11) * size, between(0.25, 0.55) * size, between(0.35, 1.0), rgb, 0.75, 0.25, 0.25,
+        {
+          glow: 0.15
+        });
+      }
+      for (let i = 0; i < 46; i++)
+      {
+        const v = new THREE.Vector3(bell() * 1.3, bell() * 1.1 + 2.2, bell() * 1.3).addScaledVector(n, between(-2, 7)).multiplyScalar(0.6 + 0.4 * size);
+        emit(position, v, between(0.010, 0.034) * size, 0, between(0.5, 1.2), i % 3 ? rgb : dark, 1, 1, 1,
+        {
+          drag: 0.8,
+          smear: 1.5,
+          glow: i % 3 ? 0.25 : 0
+        });
+      }
     }
     else
     {

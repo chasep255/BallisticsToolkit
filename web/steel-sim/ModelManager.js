@@ -22,6 +22,11 @@ const MODEL_MANIFEST = {
   wild_boar:
   {
     path: '../models/hog.glb'
+  },
+  // Zombie model (walks and falls)
+  zombie:
+  {
+    path: '../models/zombie.glb'
   }
 };
 

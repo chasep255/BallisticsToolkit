@@ -78,6 +78,11 @@ import
 from './Boar.js';
 import
 {
+  ZombieFactory
+}
+from './Zombie.js';
+import
+{
   HUD
 }
 from './HUD.js';
@@ -480,6 +485,7 @@ class SteelSimulator
     ImpactMarkFactory.dispose();
     PrairieDogFactory.dispose();
     BoarFactory.dispose();
+    ZombieFactory.dispose();
 
     // Clean up BTK objects
     if (this.rifleZero)
@@ -894,6 +900,19 @@ class SteelSimulator
             this.debugBoar.randomWalk = false; // Disable random walk
           }
         }
+      }
+    }
+
+    // Zombies come up downrange and walk at the shooter
+    this.zombiesEnabled = document.getElementById('zombies')?.checked ?? false;
+    if (this.zombiesEnabled)
+    {
+      const zombieModel = this.modelManager.getModel('zombie');
+      if (zombieModel)
+      {
+        ZombieFactory.groundAt = (x, z) => this.landscape.getHeightAt(x, z);
+        ZombieFactory.setDetail(this.quality.level.fur);
+        ZombieFactory.init(this.scene, zombieModel, this.impactDetector, this.landscape.uniforms);
       }
     }
 
@@ -2104,6 +2123,7 @@ class SteelSimulator
     BermFactory.setRockShare(level.rocks);
     PrairieDogFactory.setFur(level.fur);
     BoarFactory.setFur(level.fur);
+    ZombieFactory.setDetail(level.fur);
     SteelTargetFactory.setLinkSides(level.linkSides);
     this.compositionRenderer.setPixelRatioLimit(level.pixelRatio);
     this.scope.setQuality(level);
@@ -2414,6 +2434,21 @@ class SteelSimulator
             }
           }
         }
+        // Handle zombie hits
+        else if (userData.type === 'zombie')
+        {
+          const velocity = impactBullet.getVelocity();
+          ZombieFactory.getByObjectId(userData.zombieObjectId)?.hit(
+            userData.bone,
+            new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z),
+            new THREE.Vector3(velocity.x, velocity.y, velocity.z)
+          );
+          velocity.delete();
+          this.hud?.updateImpactStatus(
+          {
+            type: 'hit'
+          });
+        }
         // Handle prairie dog hits
         else if (userData.type === 'prairieDog')
         {
@@ -2650,6 +2685,10 @@ class SteelSimulator
     if (this.hogsEnabled)
     {
       BoarFactory.updateAll(dt);
+    }
+    if (this.zombiesEnabled)
+    {
+      ZombieFactory.updateAll(dt);
     }
 
     // Check for long-press focus gesture
