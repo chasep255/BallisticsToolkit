@@ -1344,7 +1344,7 @@ class SteelSimulator
         // Position geometry at the same raised height used by the instanced mesh.
         // Visual prairie dog position is basePos.y + PrairieDogFactory.raisedOffset,
         // so we use that here to keep the collider in sync.
-        geometry.translate(basePos.x, basePos.y + PrairieDogFactory.raisedOffset, basePos.z);
+        geometry.translate(basePos.x + PrairieDogFactory.modelCenterOffsetX, basePos.y + PrairieDogFactory.raisedOffset, basePos.z + PrairieDogFactory.modelCenterOffsetZ);
 
         // Register with ImpactDetector
         // Store prairie dog index in userData for impact handling

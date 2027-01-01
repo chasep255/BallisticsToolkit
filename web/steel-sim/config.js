@@ -167,9 +167,7 @@ export function initConfig()
     loweredHeight: -0.5, // Height when down (meters, negative = underground)
     animationSpeed: 0.5, // Raise/lower speed (m/s)
     targetHeight: btk.Conversions.inchesToMeters(16), // Target height in meters (16 inches default)
-    moundRadius: btk.Conversions.inchesToMeters(6), // Mound outer radius (6 inches) - will be auto-calculated to cover prairie dog
-    moundInnerRadius: btk.Conversions.inchesToMeters(2), // Hole inner radius (2 inches)
-    moundHeight: btk.Conversions.inchesToMeters(1) // Mound height above ground (1 inch - shorter)
+    moundHeight: btk.Conversions.inchesToMeters(6) // Dirt piled around the hole
   };
 
   // ===== WILD BOAR CONFIGURATION =====

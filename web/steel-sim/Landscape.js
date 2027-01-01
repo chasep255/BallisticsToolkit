@@ -89,6 +89,7 @@ export class Landscape
       groundTexture
     } = Landscape.land;
     this.terrain = terrain;
+    terrain.wearSpots(groundTexture, [], 0); // The ground is kept between games, the prairie dogs are not
     this.environment = new Environment(scene, renderer, textureManager, quality);
     this.shadows = new RackShadows(renderer, scene);
 
@@ -254,11 +255,20 @@ export class Landscape
         x = (Math.random() - 0.5) * config.scatterWidth;
         z = -(config.minRange + Math.random() * (config.maxRange - config.minRange));
       }
-      // Not under a target rack or its berm
-      while (++tries < 20 && this.terrain.pads.some(p => Math.hypot(x - p.x, z - p.z) < p.flat + 0.5));
+      // Not under a target rack, and not in or against a berm
+      while (++tries < 100 && this.terrain.pads.some(p => Math.hypot(x - p.x, z - p.z) < p.flat + 1.5 ||
+          (p.berm && x > p.berm.minX - 1.5 && x < p.berm.maxX + 1.5 && z > p.berm.far - 1.5 && z < p.berm.near + 1.5)));
 
       PrairieDogFactory.create(new THREE.Vector3(x, this.getHeightAt(x, z), z));
     }
+    this.settlePrairieDogs();
+  }
+
+  /** Pile up the mounds where the prairie dogs are, and wear the grass away around them */
+  settlePrairieDogs()
+  {
+    PrairieDogFactory.buildMounds(this);
+    this.terrain.wearSpots(this.groundTexture, PrairieDogFactory.getAll().map(d => d.basePosition), 2.2);
   }
 
   /**

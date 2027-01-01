@@ -679,6 +679,31 @@ export class Terrain
     return wear;
   }
 
+  /**
+   * Wear the grass away in round spots, and let it grow back where the last spots were
+   * @param {THREE.DataTexture} texture - From createGroundTexture()
+   * @param {Object[]} spots - {x, z}
+   * @param {number} radius - In meters
+   */
+  wearSpots(texture, spots, radius)
+  {
+    const data = texture.image.data;
+    for (const [i, wear] of this.spotWear ?? []) data[i] = wear;
+    this.spotWear = new Map();
+    for (const s of spots)
+    {
+      this.eachPoint(s.x - radius, s.x + radius, s.z - radius, s.z + radius, (i, x, z) =>
+      {
+        const a = i * 4 + 3;
+        const wear = 255 * 0.95 * (1 - smoothstep(0.35, 1, Math.hypot(x - s.x, z - s.z) / radius));
+        if (wear <= data[a]) return;
+        if (!this.spotWear.has(a)) this.spotWear.set(a, data[a]);
+        data[a] = Math.round(wear);
+      });
+    }
+    texture.needsUpdate = true;
+  }
+
   /** Center line of the service track that runs up the range */
   trackX(z)
   {

@@ -4,6 +4,20 @@ import
   mergeGeometries
 }
 from 'three/addons/utils/BufferGeometryUtils.js';
+import
+{
+  noise2
+}
+from './Terrain.js';
+
+const MOUND_SEGMENTS = 26; // Points around a mound
+const MOUND_RINGS = [0, 0.5, 0.8, 1, 1.15, 1.35, 1.6, 1.9, 2.3, 2.8, 3.4, 4.1, 5]; // In hole radii, the rim is at 1.6
+
+const smoothstep = (a, b, x) =>
+{
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
 
 /**
  * PrairieDog - Individual prairie dog instance for hunting targets
@@ -125,8 +139,8 @@ export class PrairieDogFactory
   static instancedMesh = null;
 
   /**
-   * Shared InstancedMesh for all mounds
-   * @type {THREE.InstancedMesh|null}
+   * Every mound, in one mesh
+   * @type {THREE.Mesh|null}
    */
   static moundMesh = null;
 
@@ -189,6 +203,12 @@ export class PrairieDogFactory
    * @type {number}
    */
   static computedScale = 1.0;
+
+  /**
+   * Radius of the burrow, from the width of the body
+   * @type {number}
+   */
+  static holeRadius = 0.1;
 
   /**
    * Offset to center prairie dog horizontally in mound
@@ -285,19 +305,24 @@ export class PrairieDogFactory
     PrairieDogFactory.worldBounds = worldBox;
     PrairieDogFactory.modelHeight = worldBox.max.y - worldBox.min.y;
 
-    // Calculate prairie dog's horizontal extents (X and Z) for mound sizing
-    // After rotation, X stays X, and original Y becomes -Z
-    const modelWidthX = worldBox.max.x - worldBox.min.x;
-    const modelDepthZ = worldBox.max.z - worldBox.min.z;
-    PrairieDogFactory.modelMaxRadius = Math.max(modelWidthX, modelDepthZ) / 2; // Maximum radius needed
+    // The head and chest, without the tail, decide where the body is and how wide a hole it needs
+    const body = new THREE.Box3(),
+      point = new THREE.Vector3();
+    const points = PrairieDogFactory.sharedGeometry.attributes.position;
+    for (let i = 0; i < points.count; i++)
+    {
+      point.fromBufferAttribute(points, i).applyMatrix4(transform);
+      if (point.y > (worldBox.min.y + worldBox.max.y) / 2) body.expandByPoint(point);
+    }
+    PrairieDogFactory.holeRadius = Math.max(body.max.x - body.min.x, body.max.z - body.min.z) / 2 + 0.02;
 
-    // Store offset to center prairie dog in mound (account for bounding box center)
-    PrairieDogFactory.modelCenterOffsetX = -(worldBox.min.x + worldBox.max.x) / 2;
-    PrairieDogFactory.modelCenterOffsetZ = -(worldBox.min.z + worldBox.max.z) / 2;
+    // Store offset to center the body in the mound
+    PrairieDogFactory.modelCenterOffsetX = -(body.min.x + body.max.x) / 2;
+    PrairieDogFactory.modelCenterOffsetZ = -(body.min.z + body.max.z) / 2;
 
     // Compute offsets so:
     // - Lowered: whole body is below ground (maxY <= 0)
-    // - Raised: entire body is above ground (minY >= 0)
+    // - Raised: standing in the mouth of the hole, feet just below the rim of the mound
     //
     // When we place an instance with basePosition.y and currentHeight = h,
     // the vertical extent is:
@@ -312,12 +337,8 @@ export class PrairieDogFactory
       const epsilon = 0.01;
       PrairieDogFactory.loweredOffset = -worldBox.max.y - epsilon;
 
-      // Raised: make entire body above ground (minY >= 0)
-      // We want: h + worldMinY >= 0
-      // => h >= -worldMinY
-      // Use a small epsilon above ground for the bottom
-      const epsilonRaised = 0.01;
-      PrairieDogFactory.raisedOffset = -worldBox.min.y + epsilonRaised;
+      // Raised: feet partway up the mound
+      PrairieDogFactory.raisedOffset = -worldBox.min.y + config.moundHeight * 0.6;
     }
     else
     {
@@ -338,44 +359,6 @@ export class PrairieDogFactory
     // Set render order so prairie dog renders before mound (behind it)
     PrairieDogFactory.instancedMesh.renderOrder = -1;
     scene.add(PrairieDogFactory.instancedMesh);
-
-    // Create mound geometry (torus for the rim around the hole)
-    const btk = window.btk;
-    // Calculate mound radius to cover prairie dog geometry with some margin
-    const margin = btk.Conversions.inchesToMeters(1); // 1 inch margin around prairie dog
-    const moundRadius = Math.max(config.moundRadius || btk.Conversions.inchesToMeters(6), PrairieDogFactory.modelMaxRadius + margin);
-    const moundInnerRadius = config.moundInnerRadius || btk.Conversions.inchesToMeters(2);
-    const moundTubeRadius = (moundRadius - moundInnerRadius) / 2;
-    const moundGeometry = new THREE.TorusGeometry(
-      (moundRadius + moundInnerRadius) / 2, // Major radius (center of torus)
-      moundTubeRadius, // Tube radius
-      16, // Radial segments
-      32 // Tubular segments
-    );
-    moundGeometry.computeVertexNormals();
-
-    // Create mound material (dirt/brown color)
-    const moundMaterial = new THREE.MeshStandardMaterial(
-    {
-      color: 0x8b7355, // Brown dirt color
-      roughness: 0.9,
-      metalness: 0.0,
-      depthTest: true,
-      depthWrite: true
-    });
-
-    // Create InstancedMesh for mounds
-    PrairieDogFactory.moundMesh = new THREE.InstancedMesh(
-      moundGeometry,
-      moundMaterial,
-      config.count
-    );
-    PrairieDogFactory.moundMesh.castShadow = true;
-    PrairieDogFactory.moundMesh.receiveShadow = true;
-    PrairieDogFactory.moundMesh.frustumCulled = false;
-    // Set render order so mound renders after prairie dog (in front of it, blocking part of it)
-    PrairieDogFactory.moundMesh.renderOrder = 0;
-    scene.add(PrairieDogFactory.moundMesh);
   }
 
   /**
@@ -400,9 +383,7 @@ export class PrairieDogFactory
 
     PrairieDogFactory.prairieDogs.push(prairieDog);
 
-    // Initialize instance matrices for both prairie dog and mound
     PrairieDogFactory.updateInstanceMatrix(prairieDog);
-    PrairieDogFactory.updateMoundMatrix(prairieDog);
 
     return prairieDog;
   }
@@ -438,44 +419,79 @@ export class PrairieDogFactory
   }
 
   /**
-   * Update mound instance matrix for a single prairie dog
-   * @param {PrairieDog} prairieDog - Prairie dog instance
-   * @private
+   * Build every mound as one mesh, in the same dirt as the berms. Each is a heap of dug-out soil
+   * around a dark hole, thrown mostly to one side. Call again if the prairie dogs are moved.
+   * @param {Landscape} landscape - Ground to sit on, and the dirt material
    */
-  static updateMoundMatrix(prairieDog)
+  static buildMounds(landscape)
   {
-    if (!PrairieDogFactory.moundMesh)
+    PrairieDogFactory.disposeMounds();
+    const dogs = PrairieDogFactory.prairieDogs,
+      perMound = MOUND_RINGS.length * MOUND_SEGMENTS;
+    const height = PrairieDogFactory.config.moundHeight,
+      hole = PrairieDogFactory.holeRadius;
+    const position = new Float32Array(dogs.length * perMound * 3),
+      cover = new Float32Array(dogs.length * perMound * 2), // Grass cover and soil tone, read by the ground material
+      shade = new Float32Array(dogs.length * perMound); // Baked light, 1 = open
+    const index = [];
+    let v = 0;
+    dogs.forEach((dog, d) =>
     {
-      return;
-    }
+      const
+      {
+        x: cx,
+        z: cz
+      } = dog.basePosition;
+      const seed = d * 17.3,
+        thrown = noise2(seed, 4.7) * Math.PI * 2, // The way the dirt was kicked out
+        tall = height * (1 + 0.25 * noise2(seed, 9.1));
+      MOUND_RINGS.forEach((ring, k) =>
+      {
+        for (let s = 0; s < MOUND_SEGMENTS; s++, v++)
+        {
+          const a = s / MOUND_SEGMENTS * Math.PI * 2,
+            ca = Math.cos(a),
+            sa = Math.sin(a);
+          // The hole stays round, the heap around it does not
+          const loose = smoothstep(1, 2.3, ring),
+            side = Math.cos(a - thrown);
+          const radius = ring * hole * (1 + loose * (0.22 * side + 0.20 * noise2(ca * 1.6 + seed, sa * 1.6)));
+          const x = cx + ca * radius,
+            z = cz + sa * radius;
+          const out = Math.max(0, (ring - 1.6) / 3.4);
+          const rise = ring < 1.6 ?
+            0.015 + (tall - 0.015) * smoothstep(0.75, 1.6, ring) :
+            tall * (1 - out) ** 1.7 * (1 + 0.22 * side * loose);
+          const lump = noise2(x * 9, z * 9 + seed) * 0.6 + noise2(x * 23, z * 23) * 0.4;
+          const y = landscape.getHeightAt(x, z) + rise + lump * 0.16 * tall * smoothstep(1, 1.6, ring) * (1 - out) - (k === MOUND_RINGS.length - 1 ? 0.03 : 0);
+          position.set([x, y, z], v * 3);
+          // Damp soil at the mouth of the hole, paler where the heap has dried
+          cover.set([0.35 * out, 0.85 - 0.6 * smoothstep(1, 2.3, ring) + 0.15 * lump], v * 2);
+          shade[v] = (0.05 + 0.95 * smoothstep(0.7, 1.6, ring)) * (0.92 + 0.10 * lump);
+          if (k === 0) continue;
+          const next = s === MOUND_SEGMENTS - 1 ? 1 - MOUND_SEGMENTS : 1;
+          const inner = v - MOUND_SEGMENTS;
+          index.push(inner, inner + next, v, inner + next, v + next, v);
+        }
+      });
+    });
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
+    geometry.setAttribute('uv', new THREE.BufferAttribute(cover, 2));
+    geometry.setAttribute('shade', new THREE.BufferAttribute(shade, 1));
+    geometry.setIndex(index);
+    geometry.computeVertexNormals();
+    PrairieDogFactory.moundMesh = new THREE.Mesh(geometry, landscape.bermMaterial);
+    PrairieDogFactory.moundMesh.frustumCulled = false;
+    PrairieDogFactory.scene.add(PrairieDogFactory.moundMesh);
+  }
 
-    const config = PrairieDogFactory.config;
-    const btk = window.btk;
-    const moundHeight = config ? (config.moundHeight || btk.Conversions.inchesToMeters(2)) : btk.Conversions.inchesToMeters(2);
-
-    // Mound position: at base position, slightly above ground
-    // Position mound slightly forward in Z (towards camera) to ensure it occludes the prairie dog
-    // TorusGeometry is centered at origin, so we position it at ground level + half height
-    PrairieDogFactory.instancePosition.set(
-      prairieDog.basePosition.x,
-      prairieDog.basePosition.y + moundHeight / 2, // Center mound at half its height above ground
-      prairieDog.basePosition.z + 0.01 // Slightly forward to ensure depth test wins
-    );
-
-    // Mound rotation: rotate 90° around X axis to make torus lie flat on ground (XZ plane)
-    // TorusGeometry defaults to XY plane, we need XZ plane
-    PrairieDogFactory.instanceRotation.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
-
-    // Mound scale: uniform (geometry already sized correctly)
-    PrairieDogFactory.instanceScale.set(1, 1, 1);
-
-    PrairieDogFactory.instanceMatrix.compose(
-      PrairieDogFactory.instancePosition,
-      PrairieDogFactory.instanceRotation,
-      PrairieDogFactory.instanceScale
-    );
-
-    PrairieDogFactory.moundMesh.setMatrixAt(prairieDog.instanceIndex, PrairieDogFactory.instanceMatrix);
+  static disposeMounds()
+  {
+    if (!PrairieDogFactory.moundMesh) return;
+    PrairieDogFactory.scene.remove(PrairieDogFactory.moundMesh);
+    PrairieDogFactory.moundMesh.geometry.dispose(); // The material belongs to the landscape
+    PrairieDogFactory.moundMesh = null;
   }
 
   /**
@@ -562,8 +578,6 @@ export class PrairieDogFactory
 
         // Update instance matrices
         PrairieDogFactory.updateInstanceMatrix(prairieDog);
-        // Mound position doesn't change, but update anyway to ensure sync
-        PrairieDogFactory.updateMoundMatrix(prairieDog);
         needsUpdate = true;
       }
       // Handle random up/down when idle
@@ -605,10 +619,6 @@ export class PrairieDogFactory
     if (needsUpdate)
     {
       PrairieDogFactory.instancedMesh.instanceMatrix.needsUpdate = true;
-      if (PrairieDogFactory.moundMesh)
-      {
-        PrairieDogFactory.moundMesh.instanceMatrix.needsUpdate = true;
-      }
     }
   }
 
@@ -699,22 +709,7 @@ export class PrairieDogFactory
       PrairieDogFactory.instancedMesh = null;
     }
 
-    // Clean up mound mesh
-    if (PrairieDogFactory.moundMesh && PrairieDogFactory.scene)
-    {
-      PrairieDogFactory.scene.remove(PrairieDogFactory.moundMesh);
-      if (PrairieDogFactory.moundGeometry)
-      {
-        PrairieDogFactory.moundGeometry.dispose();
-        PrairieDogFactory.moundGeometry = null;
-      }
-      if (PrairieDogFactory.moundMaterial)
-      {
-        PrairieDogFactory.moundMaterial.dispose();
-        PrairieDogFactory.moundMaterial = null;
-      }
-      PrairieDogFactory.moundMesh = null;
-    }
+    PrairieDogFactory.disposeMounds();
 
     // Reset all static state
     PrairieDogFactory.sharedGeometry = null;
