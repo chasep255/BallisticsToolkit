@@ -16,265 +16,166 @@ import
 from './DustCloud.js';
 import
 {
+  weather
+}
+from './Environment.js';
+import
+{
   ImpactMarkFactory
 }
 from './ImpactMark.js';
+import
+{
+  SHADOW_LAYER
+}
+from './RackShadows.js';
+import
+{
+  hash2
+}
+from './Terrain.js';
 
 /**
- * RangeSign - A sign that displays the distance to a target rack in yards
- * Positioned next to target racks to show range information
+ * RangeSign - painted plywood on a wooden post, showing the distance to a rack in yards.
+ *
+ * Every sign is built a little differently: none stands quite straight, and the paint has
+ * chipped, run and caught mud in its own way. All of them are drawn as two meshes.
  */
+
+const BURIED = 0.35; // Post below the ground, so it still reaches it on a slope, m
+const BOARD_DROP = 0.035; // Top of the board below the top of the post, m
+const BOLT_RADIUS = 0.011;
+const BOLT_INSET = 0.028; // From the edge of the board, m
+
+// Numbers drawn as strokes, like road signs, so they look the same on every device.
+// Each is 0.6 wide and 1 tall with y down; strokes are STROKE wide.
+const STROKE = 0.165;
+const L = STROKE / 2,
+  R = 0.6 - L,
+  MID = 0.3,
+  BOW = MID - L;
+const DIGITS = {
+  0: c =>
+  {
+    c.ellipse(MID, 0.30, BOW, 0.30 - L, 0, Math.PI, 2 * Math.PI);
+    c.ellipse(MID, 0.70, BOW, 0.30 - L, 0, 0, Math.PI);
+    c.closePath();
+  },
+  1: c =>
+  {
+    c.moveTo(0.10, 0.27);
+    c.lineTo(0.35, L);
+    c.lineTo(0.35, 1);
+  },
+  2: c =>
+  {
+    c.ellipse(MID, 0.30, BOW, 0.30 - L, 0, Math.PI, 2.12 * Math.PI);
+    c.lineTo(L + 0.02, 1 - L);
+    c.lineTo(0.6, 1 - L);
+  },
+  3: c =>
+  {
+    c.ellipse(MID, 0.28, BOW * 0.95, 0.28 - L, 0, 1.08 * Math.PI, 2.5 * Math.PI);
+    c.ellipse(MID, 0.70, BOW, 0.30 - L, 0, 1.5 * Math.PI, 2.92 * Math.PI);
+  },
+  4: c =>
+  {
+    c.moveTo(0.43, 1);
+    c.lineTo(0.43, L);
+    c.lineTo(0.06, 0.72);
+    c.lineTo(0.6, 0.72);
+  },
+  5: c =>
+  {
+    c.moveTo(0.55, L);
+    c.lineTo(0.14, L);
+    c.lineTo(0.12, 0.47);
+    c.ellipse(MID - 0.01, 0.67, BOW, 0.33 - L, 0, 1.22 * Math.PI, 2.74 * Math.PI);
+  },
+  6: c =>
+  {
+    c.ellipse(MID, 0.30, BOW, 0.30 - L, 0, 1.90 * Math.PI, Math.PI, true);
+    c.lineTo(L, 0.69);
+    c.ellipse(MID, 0.69, BOW, 0.31 - L, 0, Math.PI, 3 * Math.PI);
+  },
+  7: c =>
+  {
+    c.moveTo(0.02, L);
+    c.lineTo(R, L);
+    c.lineTo(0.22, 1);
+  },
+  8: c =>
+  {
+    c.ellipse(MID, 0.28, BOW * 0.92, 0.28 - L, 0, 0.5 * Math.PI, 2.5 * Math.PI);
+    c.ellipse(MID, 0.70, BOW, 0.30 - L, 0, 1.5 * Math.PI, 3.5 * Math.PI);
+  },
+  9: c =>
+  {
+    c.ellipse(MID, 0.70, BOW, 0.30 - L, 0, 0.90 * Math.PI, 0, true);
+    c.lineTo(R, 0.31);
+    c.ellipse(MID, 0.31, BOW, 0.31 - L, 0, 0, 2 * Math.PI);
+  }
+};
+
+/** One sign: where it stands and the parts it is made of, in world meters */
 export class RangeSign
 {
   /**
-   * Create a range sign
    * @param {Object} options
-   * @param {THREE.Vector3} options.position - Position in world space (meters)
-   * @param {string} options.text - Text to display on sign
-   * @param {THREE.Scene} options.scene - Three.js scene
-   * @param {Object} options.config - Optional config overrides
+   * @param {THREE.Vector3} options.position - Foot of the post
+   * @param {string} options.text - Number on the sign
+   * @param {number} seed - Makes this sign lean and wear in its own way
    */
-  constructor(options)
+  constructor(options, seed)
   {
     const
     {
-      position,
-      text,
-      scene,
-      textureManager = null,
-      config = {}
-    } = options;
+      postHeight,
+      postWidth,
+      signWidth,
+      signHeight,
+      signThickness
+    } = Config.RANGE_SIGN_CONFIG;
+    this.text = options.text;
+    this.seed = seed;
+    const vary = (k, size) => (hash2(seed, k) - 0.5) * 2 * size;
+    const stand = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(vary(1, 0.022), vary(2, 0.07), vary(3, 0.022))).setPosition(options.position);
 
-    this.scene = scene;
-    this.text = text;
-    this.group = new THREE.Group();
-
-    // Get dimensions from config (allow overrides)
-    const postHeight = config.postHeight || Config.RANGE_SIGN_CONFIG.postHeight;
-    const postWidth = config.postWidth || Config.RANGE_SIGN_CONFIG.postWidth;
-    const postGeometry = new THREE.BoxGeometry(postWidth, postHeight, postWidth);
-
-    // Use bark textures if available, otherwise fallback to plain color
-    let postMaterial;
-    if (textureManager)
+    // The top of the post is sawn at a slant to shed the rain
+    const post = new THREE.BoxGeometry(postWidth, postHeight + BURIED, postWidth, 1, 6, 1).translate(0, (postHeight - BURIED) / 2, 0);
+    const at = post.attributes.position,
+      shade = new Float32Array(at.count * 3);
+    for (let i = 0; i < at.count; i++)
     {
-      const barkColor = textureManager.getTexture('bark_color');
-      const barkNormal = textureManager.getTexture('bark_normal');
-      const barkRoughness = textureManager.getTexture('bark_roughness');
-
-      // Configure texture repeat for vertical bark pattern
-      [barkColor, barkNormal, barkRoughness].forEach(texture =>
-      {
-        if (texture)
-        {
-          texture.repeat.set(0.5, 2.0); // Vertical bark pattern
-        }
-      });
-
-      postMaterial = new THREE.MeshStandardMaterial(
-      {
-        map: barkColor,
-        normalMap: barkNormal,
-        roughnessMap: barkRoughness,
-        color: 0x8b4513, // Brown wood color tint
-        roughness: 1.0,
-        metalness: 0.0
-      });
+      const y = at.getY(i);
+      if (y > postHeight - 1e-4) at.setY(i, y + at.getZ(i) * 0.25);
+      // Damp and splashed with mud near the ground
+      shade.fill(0.55 + 0.45 * THREE.MathUtils.smoothstep(y, 0, postHeight * 0.45), i * 3, i * 3 + 3);
     }
-    else
-    {
-      // Fallback to plain color if textures not available
-      postMaterial = new THREE.MeshStandardMaterial(
-      {
-        color: 0x8b4513, // Brown wood color
-        roughness: 0.9,
-        metalness: 0.0
-      });
-    }
-    this.postMesh = new THREE.Mesh(postGeometry, postMaterial);
-    this.postMesh.position.y = postHeight / 2;
-    this.postMesh.castShadow = true;
-    this.postMesh.receiveShadow = true;
-    this.group.add(this.postMesh);
+    post.setAttribute('color', new THREE.BufferAttribute(shade, 3));
+    post.deleteAttribute('uv');
+    post.computeVertexNormals();
+    this.post = post.toNonIndexed().applyMatrix4(stand);
+    post.dispose();
 
-    // Create text canvas texture first
-    this.createTextTexture(text);
-
-    // Create sign board with text texture applied
-    const signWidth = config.signWidth || Config.RANGE_SIGN_CONFIG.signWidth;
-    const signHeight = config.signHeight || Config.RANGE_SIGN_CONFIG.signHeight;
-    const signThickness = config.signThickness || Config.RANGE_SIGN_CONFIG.signThickness;
-    const signGeometry = new THREE.BoxGeometry(signWidth, signHeight, signThickness);
-    const signMaterial = new THREE.MeshStandardMaterial(
+    const face = postWidth / 2 + signThickness;
+    const boardY = postHeight - BOARD_DROP - signHeight / 2;
+    const hang = stand.clone().multiply(new THREE.Matrix4().makeRotationZ(vary(4, 0.014)).setPosition(vary(5, 0.008), boardY, 0));
+    this.board = new THREE.BoxGeometry(signWidth, signHeight, signThickness).translate(0, 0, face - signThickness / 2).applyMatrix4(hang);
+    this.bolts = [-1, 1].map(side =>
     {
-      map: this.textTexture, // Apply text texture directly to sign board
-      color: 0xffffff, // White background
-      roughness: 0.5,
-      metalness: 0.1,
-      transparent: true // Allow transparency for text
+      const washer = new THREE.CylinderGeometry(BOLT_RADIUS * 1.7, BOLT_RADIUS * 1.7, 0.003, 14).translate(0, 0.0015, 0);
+      const head = new THREE.CylinderGeometry(BOLT_RADIUS * 0.8, BOLT_RADIUS, 0.007, 6).translate(0, 0.0065, 0);
+      const bolt = mergeGeometries([washer, head]);
+      washer.dispose();
+      head.dispose();
+      return bolt.rotateX(Math.PI / 2).translate(0, side * (signHeight / 2 - BOLT_INSET), face).applyMatrix4(hang);
     });
-    this.signBoardMesh = new THREE.Mesh(signGeometry, signMaterial);
-    this.signBoardMesh.position.y = postHeight - signHeight / 2 - 0.05; // Near top of post
-    this.signBoardMesh.position.x = 0;
-    this.signBoardMesh.position.z = 0;
-    this.signBoardMesh.castShadow = true;
-    this.signBoardMesh.receiveShadow = true;
-    this.group.add(this.signBoardMesh);
-
-    // Position the post behind the sign (in local space, before rotation)
-    this.postMesh.position.z = -postWidth / 2 - signThickness / 2;
-
-    // Position and orient the entire group
-    this.group.position.copy(position);
-    // Don't rotate - signs face in positive Z direction by default, which is towards the shooter
-    // (negative Z is downrange, positive Z is back towards shooter)
-
-    // Add to scene
-    scene.add(this.group);
   }
 
-  /**
-   * Create a canvas texture with the text
-   * @param {string} text - Text to display
-   */
-  createTextTexture(text)
-  {
-    const canvas = document.createElement('canvas');
-    canvas.width = Config.RANGE_SIGN_CONFIG.canvasWidth;
-    canvas.height = Config.RANGE_SIGN_CONFIG.canvasHeight;
-    const ctx = canvas.getContext('2d');
-
-    // Clear background (transparent)
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    // Draw text
-    ctx.fillStyle = '#000000'; // Black text
-    ctx.font = Config.RANGE_SIGN_CONFIG.textFont;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    ctx.fillText(text, canvas.width / 2, canvas.height / 2);
-
-    // Create texture
-    this.textTexture = new THREE.CanvasTexture(canvas);
-    this.textTexture.needsUpdate = true;
-  }
-
-  /**
-   * Get the meshes (post and sign board) for collision detection
-   * @returns {THREE.Mesh[]} Array of meshes
-   */
-  getMeshes()
-  {
-    const meshes = [];
-    if (this.postMesh) meshes.push(this.postMesh);
-    if (this.signBoardMesh) meshes.push(this.signBoardMesh);
-    return meshes;
-  }
-
-  /**
-   * Get the group containing all meshes (for world transform)
-   * @returns {THREE.Group}
-   */
-  getGroup()
-  {
-    return this.group;
-  }
-
-  /**
-   * Register meshes with the impact detector
-   * @param {ImpactDetector} impactDetector - The impact detector to register with
-   */
-  registerWithImpactDetector(impactDetector)
-  {
-    if (!impactDetector) return;
-
-    const meshes = this.getMeshes();
-    this.group.updateMatrixWorld();
-
-    for (const mesh of meshes)
-    {
-      // Clone geometry and apply world transform
-      const transformedGeometry = mesh.geometry.clone();
-      mesh.updateMatrixWorld();
-      transformedGeometry.applyMatrix4(mesh.matrixWorld);
-
-      // Determine if this is the wood post or sign board
-      const isPost = mesh === this.postMesh;
-
-      impactDetector.addMeshFromGeometry(
-        transformedGeometry,
-        {
-          name: isPost ? 'SignPost' : 'SignBoard',
-          soundName: null, // Signs are silent (wood/plastic)
-          mesh: mesh, // Store mesh reference for decal projection
-          onImpact: (impactPosition, normal, velocity, scene, windGenerator, targetMesh) =>
-          {
-            const pos = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
-
-            // Wood splinter dust for post, white dust for sign board
-            const dustConfig = isPost ? Config.WOOD_DUST_CONFIG : Config.SIGN_BOARD_DUST_CONFIG;
-            DustCloudFactory.create(
-            {
-              position: pos,
-              color: dustConfig.color,
-              kind: dustConfig.kind,
-              size: dustConfig.size,
-              normal
-            });
-
-            if (isPost)
-            {
-              ImpactMarkFactory.create(
-              {
-                kind: 'wood',
-                position: pos,
-                normal: normal
-              });
-            }
-            else
-            {
-              ImpactMarkFactory.create(
-              {
-                kind: 'board',
-                position: pos,
-                normal: normal
-              });
-            }
-          }
-        }
-      );
-    }
-  }
-
-  /**
-   * Dispose of the sign and clean up resources
-   */
   dispose()
   {
-    if (this.textTexture)
-    {
-      this.textTexture.dispose();
-    }
-
-    // Remove from scene and dispose geometry/materials
-    this.group.traverse((object) =>
-    {
-      if (object.geometry) object.geometry.dispose();
-      if (object.material)
-      {
-        if (Array.isArray(object.material))
-        {
-          object.material.forEach(mat => mat.dispose());
-        }
-        else
-        {
-          object.material.dispose();
-        }
-      }
-    });
-
-    this.scene.remove(this.group);
+    for (const geometry of [this.post, this.board, ...this.bolts]) geometry.dispose();
   }
 }
 
@@ -284,324 +185,312 @@ export class RangeSign
 export class RangeSignFactory
 {
   static signs = [];
-  static mergedPostMesh = null;
-  static mergedSignBoardMesh = null;
-  static textureAtlas = null;
+  static postMesh = null;
+  static boardMesh = null;
   static scene = null;
 
   /**
-   * Create a range sign
    * @param {Object} options - Same as RangeSign constructor
    * @returns {RangeSign}
    */
   static create(options)
   {
-    const sign = new RangeSign(options);
+    const sign = new RangeSign(options, this.signs.length + 1);
     this.signs.push(sign);
     return sign;
   }
 
   /**
-   * Merge all signs into single meshes with a texture atlas for text
-   * @param {THREE.Scene} scene - Three.js scene
-   * @param {Object} impactDetector - Impact detector instance (optional)
+   * Build the meshes for all signs and let bullets hit them
+   * @param {THREE.Scene} scene
+   * @param {Object} uniforms - Landscape uniforms, for weathering and shadows
+   * @param {Object} impactDetector
    */
-  static mergeSigns(scene, impactDetector = null)
+  static mergeSigns(scene, uniforms, impactDetector = null)
   {
     if (this.signs.length === 0) return;
-
-    // Store scene reference for cleanup
     this.scene = scene;
 
-    // Create texture atlas with all text
-    this.createTextureAtlas();
-
-    // Collect geometries for merging
-    const postGeometries = [];
-    const signBoardGeometries = [];
-    let postMaterial = null;
-    let signBoardMaterial = null;
-
-    const canvasWidth = Config.RANGE_SIGN_CONFIG.canvasWidth;
-    const canvasHeight = Config.RANGE_SIGN_CONFIG.canvasHeight;
-
-    // Calculate atlas layout (assume square-ish layout)
-    const cols = Math.ceil(Math.sqrt(this.signs.length));
-    const rows = Math.ceil(this.signs.length / cols);
-    const atlasWidth = cols * canvasWidth;
-    const atlasHeight = rows * canvasHeight;
-
-    // UV scale factors for mapping to atlas
-    const uScale = canvasWidth / atlasWidth;
-    const vScale = canvasHeight / atlasHeight;
-
-    for (let i = 0; i < this.signs.length; i++)
+    const posts = this.signs.map(sign => sign.post);
+    this.postMesh = new THREE.Mesh(mergeGeometries(posts), weather(new THREE.MeshStandardMaterial(
     {
-      const sign = this.signs[i];
-      const col = i % cols;
-      const row = Math.floor(i / cols);
+      vertexColors: true,
+      roughness: 0.95,
+      metalness: 0
+    }), uniforms,
+    {
+      key: 'signPost',
+      surface: `
+        // Old bare wood: gray where the sun gets it, grain and drying cracks running up the post
+        float across = vWeather.x + vWeather.z;
+        float grain = texture2D(uNoise, vec2(across * 5.3, vWeather.y * 0.21)).r;
+        float fine = texture2D(uNoise, vec2(across * 17.0, vWeather.y * 0.55 + 0.4)).g;
+        float crack = smoothstep(0.66, 0.74, texture2D(uNoise, vec2(across * 9.0 + 0.2, vWeather.y * 0.16)).b);
+        vec3 wood = mix(vec3(0.15, 0.108, 0.072), vec3(0.34, 0.285, 0.225), smoothstep(0.3, 0.7, grain * 0.6 + fine * 0.4));
+        diffuseColor.rgb *= wood * (1.0 - 0.65 * crack);`
+    }));
 
-      // Calculate UV offset for this sign in the atlas
-      const uOffset = col * uScale;
-      const vOffset = 1.0 - (row + 1) * vScale; // Flip V coordinate
-
-      // Update group matrix world before processing
-      sign.group.updateMatrixWorld();
-
-      // Process post
-      if (sign.postMesh)
+    const atlas = this.paintBoards();
+    const boards = [];
+    this.signs.forEach((sign, i) =>
+    {
+      const board = sign.board.clone(),
+        uv = board.attributes.uv;
+      // The front face is vertices 16 to 19. The edges and the back show bare plywood.
+      for (let k = 0; k < uv.count; k++)
       {
-        const clonedPostGeom = sign.postMesh.geometry.clone();
-        sign.postMesh.updateMatrixWorld();
-        clonedPostGeom.applyMatrix4(sign.postMesh.matrixWorld);
-        postGeometries.push(clonedPostGeom);
-
-        // Register EACH post individually for collision detection (tight AABBs)
-        if (impactDetector)
-        {
-          const impactGeometry = clonedPostGeom.clone();
-          impactDetector.addMeshFromGeometry(
-            impactGeometry,
-            {
-              name: 'SignPost',
-              soundName: null,
-              onImpact: (impactPosition, normal, velocity, scene, windGenerator, targetMesh) =>
-              {
-                const pos = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
-                DustCloudFactory.create(
-                {
-                  position: pos,
-                  color: Config.WOOD_DUST_CONFIG.color,
-                  kind: Config.WOOD_DUST_CONFIG.kind,
-                  size: Config.WOOD_DUST_CONFIG.size,
-                  normal
-                });
-                ImpactMarkFactory.create(
-                {
-                  kind: 'wood',
-                  position: pos,
-                  normal: normal
-                });
-              }
-            }
-          );
-        }
-
-        if (!postMaterial)
-        {
-          postMaterial = sign.postMesh.material;
-        }
+        const cell = k >= 16 && k < 20 ? atlas.face(i) : k < 16 ? atlas.ply : atlas.back;
+        uv.setXY(k, cell.x + uv.getX(k) * cell.w, cell.y + uv.getY(k) * cell.h);
       }
-
-      // Process sign board with UV remapping for texture atlas
-      if (sign.signBoardMesh)
+      boards.push(board);
+      for (const bolt of sign.bolts)
       {
-        const clonedBoardGeom = sign.signBoardMesh.geometry.clone();
-        sign.signBoardMesh.updateMatrixWorld();
-        clonedBoardGeom.applyMatrix4(sign.signBoardMesh.matrixWorld);
-
-        // Remap UVs to point to this sign's region in the atlas
-        // BoxGeometry has 6 faces, we need to remap the front face (facing +Z) to the text region
-        // Other faces should map to a white region (we'll use the first sign's region which is white)
-        const uvAttribute = clonedBoardGeom.attributes.uv;
-        if (uvAttribute)
-        {
-          // BoxGeometry UV layout: each face has 4 vertices
-          // Face order: right (+X), left (-X), top (+Y), bottom (-Y), front (+Z), back (-Z)
-          // Front face is indices 16-19 (4 vertices * 4 faces before it)
-          const frontFaceStart = 16;
-          const frontFaceEnd = 20;
-
-          // Use first sign's region for non-front faces (white background)
-          const whiteUOffset = 0;
-          const whiteVOffset = 1.0 - vScale; // First row, flipped
-
-          for (let j = 0; j < uvAttribute.count; j++)
-          {
-            const u = uvAttribute.getX(j);
-            const v = uvAttribute.getY(j);
-
-            if (j >= frontFaceStart && j < frontFaceEnd)
-            {
-              // Front face: map to this sign's text region in the atlas
-              uvAttribute.setXY(j, uOffset + u * uScale, vOffset + v * vScale);
-            }
-            else
-            {
-              // Other faces: map to white region (first sign's region)
-              uvAttribute.setXY(j, whiteUOffset + u * uScale, whiteVOffset + v * vScale);
-            }
-          }
-          uvAttribute.needsUpdate = true;
-        }
-
-        signBoardGeometries.push(clonedBoardGeom);
-
-        // Register EACH sign board individually for collision detection (tight AABBs)
-        // Note: Use a copy without the UV remapping for collision (simpler geometry)
-        if (impactDetector)
-        {
-          const impactGeometry = sign.signBoardMesh.geometry.clone();
-          impactGeometry.applyMatrix4(sign.signBoardMesh.matrixWorld);
-          impactDetector.addMeshFromGeometry(
-            impactGeometry,
-            {
-              name: 'SignBoard',
-              soundName: null,
-              onImpact: (impactPosition, normal, velocity, scene, windGenerator, targetMesh) =>
-              {
-                const pos = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
-                DustCloudFactory.create(
-                {
-                  position: pos,
-                  color: Config.SIGN_BOARD_DUST_CONFIG.color,
-                  kind: Config.SIGN_BOARD_DUST_CONFIG.kind,
-                  size: Config.SIGN_BOARD_DUST_CONFIG.size,
-                  normal
-                });
-                ImpactMarkFactory.create(
-                {
-                  kind: 'board',
-                  position: pos,
-                  normal: normal
-                });
-              }
-            }
-          );
-        }
-
-        if (!signBoardMaterial)
-        {
-          signBoardMaterial = sign.signBoardMesh.material;
-        }
+        const metal = bolt.clone();
+        for (let k = 0; k < metal.attributes.uv.count; k++) metal.attributes.uv.setXY(k, atlas.metal.x, atlas.metal.y);
+        boards.push(metal);
       }
-
-      // Remove sign group from scene (this removes all children)
-      scene.remove(sign.group);
-    }
-
-    // Merge posts
-    if (postGeometries.length > 0)
+    });
+    this.boardMesh = new THREE.Mesh(mergeGeometries(boards), weather(new THREE.MeshStandardMaterial(
     {
-      const mergedPostGeometry = mergeGeometries(postGeometries);
-      this.mergedPostMesh = new THREE.Mesh(mergedPostGeometry, postMaterial);
-      this.mergedPostMesh.castShadow = true;
-      this.mergedPostMesh.receiveShadow = true;
-      scene.add(this.mergedPostMesh);
-    }
-
-    // Merge sign boards with texture atlas
-    if (signBoardGeometries.length > 0)
+      map: atlas.texture,
+      roughness: 0.72,
+      metalness: 0
+    }), uniforms,
     {
-      const mergedBoardGeometry = mergeGeometries(signBoardGeometries);
-      // Create material with texture atlas
-      const boardMaterialWithAtlas = signBoardMaterial.clone();
-      boardMaterialWithAtlas.map = this.textureAtlas;
-      this.mergedSignBoardMesh = new THREE.Mesh(mergedBoardGeometry, boardMaterialWithAtlas);
-      this.mergedSignBoardMesh.castShadow = true;
-      this.mergedSignBoardMesh.receiveShadow = true;
-      scene.add(this.mergedSignBoardMesh);
+      key: 'signBoard',
+      surface: `
+        // Chalky old paint, blotched by dust
+        float dust = texture2D(uNoise, vWeather.xy * 0.9 + vWeather.z).r * 0.6 + texture2D(uNoise, vWeather.xy * 4.1).g * 0.4;
+        diffuseColor.rgb *= mix(vec3(0.84, 0.80, 0.72), vec3(1.0), smoothstep(0.34, 0.62, dust));
+        rough = 0.62 + 0.3 * dust;`
+    }));
+    boards.forEach(geometry => geometry.dispose());
+
+    for (const mesh of [this.postMesh, this.boardMesh])
+    {
+      mesh.frustumCulled = false;
+      mesh.layers.enable(SHADOW_LAYER);
+      scene.add(mesh);
     }
 
-    // NOTE: Collision detection registered per-sign above (tight AABBs)
-    // Merged meshes are for RENDERING only (single draw call)
-
-    // Dispose original geometries
+    // Each part on its own for bullets, which keeps their boxes tight
+    if (!impactDetector) return;
     for (const sign of this.signs)
     {
-      if (sign.textTexture) sign.textTexture.dispose();
-      if (sign.postMesh && sign.postMesh.geometry) sign.postMesh.geometry.dispose();
-      if (sign.signBoardMesh && sign.signBoardMesh.geometry) sign.signBoardMesh.geometry.dispose();
+      this.registerPart(impactDetector, sign.post, 'SignPost', 'wood', Config.WOOD_DUST_CONFIG);
+      this.registerPart(impactDetector, sign.board, 'SignBoard', 'board', Config.SIGN_BOARD_DUST_CONFIG);
     }
   }
 
-  /**
-   * Create a texture atlas containing all sign text
-   */
-  static createTextureAtlas()
+  static registerPart(impactDetector, geometry, name, mark, dust)
   {
-    const canvasWidth = Config.RANGE_SIGN_CONFIG.canvasWidth;
-    const canvasHeight = Config.RANGE_SIGN_CONFIG.canvasHeight;
-
-    // Calculate atlas layout
-    const cols = Math.ceil(Math.sqrt(this.signs.length));
-    const rows = Math.ceil(this.signs.length / cols);
-    const atlasWidth = cols * canvasWidth;
-    const atlasHeight = rows * canvasHeight;
-
-    // Create canvas for atlas
-    const atlasCanvas = document.createElement('canvas');
-    atlasCanvas.width = atlasWidth;
-    atlasCanvas.height = atlasHeight;
-    const atlasCtx = atlasCanvas.getContext('2d');
-
-    // Fill entire atlas with white background
-    atlasCtx.fillStyle = '#ffffff';
-    atlasCtx.fillRect(0, 0, atlasWidth, atlasHeight);
-
-    // Draw each sign's text into the atlas
-    for (let i = 0; i < this.signs.length; i++)
+    impactDetector.addMeshFromGeometry(geometry.clone(),
     {
-      const sign = this.signs[i];
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const x = col * canvasWidth;
-      const y = row * canvasHeight;
-
-      // Draw text on white background
-      atlasCtx.fillStyle = '#000000';
-      atlasCtx.font = Config.RANGE_SIGN_CONFIG.textFont;
-      atlasCtx.textAlign = 'center';
-      atlasCtx.textBaseline = 'middle';
-      atlasCtx.fillText(sign.text, x + canvasWidth / 2, y + canvasHeight / 2);
-    }
-
-    // Create texture from atlas
-    this.textureAtlas = new THREE.CanvasTexture(atlasCanvas);
-    this.textureAtlas.needsUpdate = true;
+      name,
+      soundName: null, // Too quiet to hear from the bench
+      onImpact: (impactPosition, normal) =>
+      {
+        const position = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
+        DustCloudFactory.create(
+        {
+          position,
+          color: dust.color,
+          kind: dust.kind,
+          size: dust.size,
+          normal
+        });
+        ImpactMarkFactory.create(
+        {
+          kind: mark,
+          position,
+          normal
+        });
+      }
+    });
   }
 
   /**
-   * Delete all range signs
+   * Paint the front of every sign into one texture, with a strip of bare plywood and metal below.
+   * @returns {Object} The texture, and where each surface is in it
    */
+  static paintBoards()
+  {
+    const
+    {
+      canvasWidth: w,
+      canvasHeight: h
+    } = Config.RANGE_SIGN_CONFIG;
+    const strip = 64;
+    const cols = Math.ceil(Math.sqrt(this.signs.length)),
+      rows = Math.ceil(this.signs.length / cols);
+    const canvas = document.createElement('canvas');
+    canvas.width = cols * w;
+    canvas.height = rows * h + strip;
+    const ctx = canvas.getContext('2d');
+
+    this.signs.forEach((sign, i) =>
+    {
+      ctx.save();
+      ctx.translate(i % cols * w, Math.floor(i / cols) * h);
+      ctx.beginPath();
+      ctx.rect(0, 0, w, h);
+      ctx.clip();
+      this.paintFace(ctx, w, h, sign);
+      ctx.restore();
+    });
+
+    // Plywood layers for the edges, the plain sheet for the back, and zinc for the bolts
+    const y = rows * h,
+      third = canvas.width / 3;
+    for (let k = 0; k < 7; k++)
+    {
+      ctx.fillStyle = k % 2 ? '#6d543a' : '#a08460';
+      ctx.fillRect(0, y + k * strip / 7, third, strip / 7 + 1);
+    }
+    ctx.fillStyle = '#8b7459';
+    ctx.fillRect(third, y, third, strip);
+    ctx.fillStyle = '#77746e';
+    ctx.fillRect(2 * third, y, third, strip);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 8;
+    const cell = (x, top, cw, ch) => (
+    {
+      x: x / canvas.width,
+      y: 1 - (top + ch) / canvas.height,
+      w: cw / canvas.width,
+      h: ch / canvas.height
+    });
+    return {
+      texture,
+      face: i => cell(i % cols * w, Math.floor(i / cols) * h, w, h),
+      ply: cell(8, y + 6, third - 16, strip - 10),
+      back: cell(third + 8, y + 6, third - 16, strip - 10),
+      metal: cell(2.5 * third, y + strip / 2, 0, 0)
+    };
+  }
+
+  /** White paint, the number, and what the weather has done to both */
+  static paintFace(ctx, w, h, sign)
+  {
+    let n = 10;
+    const random = (lo = 0, hi = 1) => lo + (hi - lo) * hash2(sign.seed * 31, n++);
+    ctx.fillStyle = '#d9d5c8';
+    ctx.fillRect(0, 0, w, h);
+
+    // Brush marks along the board
+    for (let k = 0; k < 90; k++)
+    {
+      ctx.fillStyle = random() < 0.5 ? 'rgba(255,253,244,0.10)' : 'rgba(120,108,86,0.05)';
+      ctx.fillRect(random(-0.2, 0.9) * w, random() * h, random(0.15, 0.7) * w, random(1, 5));
+    }
+
+    // The number, centered
+    const tall = h * 0.60,
+      step = 0.74,
+      wide = (sign.text.length - 1) * step + 0.6;
+    ctx.save();
+    ctx.translate(w / 2 - wide * tall / 2, h / 2 - tall / 2);
+    ctx.scale(tall, tall);
+    ctx.lineWidth = STROKE;
+    ctx.lineJoin = 'miter';
+    ctx.strokeStyle = '#1d1c1a';
+    for (const digit of sign.text)
+    {
+      ctx.beginPath();
+      DIGITS[digit]?.(ctx);
+      ctx.stroke();
+      ctx.translate(step, 0);
+    }
+    ctx.restore();
+
+    // Specks where paint has flaked off the grain: white shows through the black, wood through both
+    for (let k = 0; k < 260; k++)
+    {
+      ctx.fillStyle = random() < 0.7 ? 'rgba(206,200,186,0.55)' : 'rgba(126,104,78,0.5)';
+      ctx.fillRect(random() * w, random() * h, random(2, 16), random(0.8, 2.4));
+    }
+
+    // Chips along the edges, most of them at the corners
+    for (let k = 0; k < 46; k++)
+    {
+      const along = random() < 0.5 ? random() ** 2.5 / 2 : 1 - random() ** 2.5 / 2,
+        side = Math.floor(random(0, 4));
+      const x = side < 2 ? along * w : side === 2 ? 0 : w,
+        y = side < 2 ? side * h : along * h;
+      const size = random(2, 11);
+      ctx.fillStyle = random() < 0.6 ? '#86694b' : '#5f4a35';
+      ctx.beginPath();
+      for (let a = 0; a < 7; a++)
+      {
+        const r = size * random(0.5, 1.2),
+          t = a / 7 * Math.PI * 2;
+        ctx.lineTo(x + Math.cos(t) * r * (side < 2 ? 1.9 : 0.8), y + Math.sin(t) * r * (side < 2 ? 0.8 : 1.6));
+      }
+      ctx.fill();
+    }
+
+    // Rust running down from the bolts
+    const inset = BOLT_INSET / Config.RANGE_SIGN_CONFIG.signHeight * h;
+    for (const top of [inset, h - inset])
+    {
+      for (let k = 0; k < 7; k++)
+      {
+        const x = w / 2 + random(-9, 9),
+          length = random(0.06, 0.34) * h;
+        const run = ctx.createLinearGradient(0, top, 0, top + length);
+        run.addColorStop(0, 'rgba(112,58,24,0.42)');
+        run.addColorStop(1, 'rgba(112,58,24,0)');
+        ctx.fillStyle = run;
+        ctx.fillRect(x, top, random(1.5, 5), length);
+      }
+    }
+
+    // Mud splashed up by the rain, and grime washed down from the top edge
+    const mud = ctx.createLinearGradient(0, h, 0, h * 0.45);
+    mud.addColorStop(0, 'rgba(122,98,68,0.42)');
+    mud.addColorStop(1, 'rgba(122,98,68,0)');
+    ctx.fillStyle = mud;
+    ctx.fillRect(0, 0, w, h);
+    for (let k = 0; k < 130; k++)
+    {
+      const y = h * (1 - random() ** 2 * 0.6);
+      ctx.fillStyle = `rgba(98,76,50,${random(0.15, 0.5).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(random() * w, y, random(0.8, 3.4), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let k = 0; k < 16; k++)
+    {
+      const length = random(0.1, 0.6) * h;
+      const run = ctx.createLinearGradient(0, 0, 0, length);
+      run.addColorStop(0, 'rgba(92,84,68,0.22)');
+      run.addColorStop(1, 'rgba(92,84,68,0)');
+      ctx.fillStyle = run;
+      ctx.fillRect(random() * w, 0, random(2, 14), length);
+    }
+  }
+
+  /** Delete all range signs */
   static deleteAll()
   {
-    for (const sign of this.signs)
-    {
-      sign.dispose();
-    }
+    this.signs.forEach(sign => sign.dispose());
     this.signs = [];
-
-    // Dispose merged meshes
-    if (this.mergedPostMesh && this.scene)
+    for (const mesh of [this.postMesh, this.boardMesh])
     {
-      this.scene.remove(this.mergedPostMesh);
-      if (this.mergedPostMesh.geometry) this.mergedPostMesh.geometry.dispose();
-      if (this.mergedPostMesh.material) this.mergedPostMesh.material.dispose();
-      this.mergedPostMesh = null;
+      if (!mesh) continue;
+      this.scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.map?.dispose();
+      mesh.material.dispose();
     }
-
-    if (this.mergedSignBoardMesh && this.scene)
-    {
-      this.scene.remove(this.mergedSignBoardMesh);
-      if (this.mergedSignBoardMesh.geometry) this.mergedSignBoardMesh.geometry.dispose();
-      if (this.mergedSignBoardMesh.material) this.mergedSignBoardMesh.material.dispose();
-      this.mergedSignBoardMesh = null;
-    }
-
-    if (this.textureAtlas)
-    {
-      this.textureAtlas.dispose();
-      this.textureAtlas = null;
-    }
-
+    this.postMesh = null;
+    this.boardMesh = null;
     this.scene = null;
   }
 
-  /**
-   * Get all range signs
-   * @returns {RangeSign[]}
-   */
+  /** @returns {RangeSign[]} */
   static getAll()
   {
     return this.signs;

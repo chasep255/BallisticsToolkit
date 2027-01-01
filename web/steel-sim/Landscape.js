@@ -244,7 +244,7 @@ export class Landscape
     const preloadedModel = this.modelManager.getModel('prairie_dog');
 
     // Initialize factory with pre-loaded model
-    PrairieDogFactory.init(this.scene, config, preloadedModel);
+    PrairieDogFactory.init(this.scene, config, preloadedModel, this.uniforms);
 
     // Create prairie dogs at random positions between 100-1000 yards
     for (let i = 0; i < config.count; i++)

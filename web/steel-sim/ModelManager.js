@@ -16,7 +16,7 @@ const MODEL_MANIFEST = {
   // Prairie dog model
   prairie_dog:
   {
-    path: '../models/prairie dog.glb'
+    path: '../models/prairie_dog.glb'
   },
   // Wild boar model (with walking animation)
   wild_boar:

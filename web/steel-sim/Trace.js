@@ -11,8 +11,8 @@ const LIFE_S = 0.7;
 const FADE_S = 0.19; // The wake loses most of its strength in this time
 // Limits on how wide the wake looks, as shares of the picture height. Up close, or looking straight
 // down the path, its true width would bend half the view.
-const THINNEST = 0.0026;
-const WIDEST = 0.008;
+const THINNEST = 0.0038;
+const WIDEST = 0.0105;
 const WIDEST_CHASE = 0.02;
 const POINTS_PER_VIEW = 96; // Shared out evenly between the bullets in the air
 const POINTS_PER_TRAIL = 24;
@@ -92,7 +92,7 @@ export class Trace
         const x = v.x / depth * 1000,
           y = v.y / depth * 1000;
         // The wake swells a little as it ages
-        const radius = THREE.MathUtils.clamp((0.042 + 0.08 * p.age) / depth * 1000, fovMil * THINNEST, fovMil * (chase ? WIDEST_CHASE : WIDEST));
+        const radius = THREE.MathUtils.clamp((0.055 + 0.11 * p.age) / depth * 1000, fovMil * THINNEST, fovMil * (chase ? WIDEST_CHASE : WIDEST));
         // The shock wave right at the bullet bends light the most
         const shock = flying ? 1 + 0.6 * Math.exp(-(p.age - newest) / 0.018) : 1;
         const ramp = chase ? THREE.MathUtils.smoothstep(depth, 1, 9) * 0.8 : THREE.MathUtils.clamp((depth - 40) / 90, 0, 1);

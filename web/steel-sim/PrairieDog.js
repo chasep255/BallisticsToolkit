@@ -1,14 +1,16 @@
 import * as THREE from 'three';
 import
 {
-  mergeGeometries
+  weather
 }
-from 'three/addons/utils/BufferGeometryUtils.js';
+from './Environment.js';
 import
 {
   noise2
 }
 from './Terrain.js';
+
+const FUR_RANGE = 450; // m, prairie dogs past this are drawn from the plain model
 
 const MOUND_SEGMENTS = 26; // Points around a mound
 const MOUND_RINGS = [0, 0.5, 0.8, 1, 1.15, 1.35, 1.6, 1.9, 2.3, 2.8, 3.4, 4.1, 5]; // In hole radii, the rim is at 1.6
@@ -34,6 +36,10 @@ export class PrairieDog
   {
     this.basePosition = basePosition.clone();
     this.instanceIndex = instanceIndex;
+    this.heading = Math.random() * Math.PI * 2; // Way it faces, 0 = toward the shooter
+    this.size = 0.86 + 0.26 * Math.random(); // Young ones are smaller
+    const pale = 0.85 + 0.35 * Math.random();
+    this.tint = new THREE.Color(pale * (0.97 + 0.08 * Math.random()), pale, pale * (0.88 + 0.16 * Math.random())); // No two coats are quite alike
 
     // Random starting state: 50% chance to start raised or lowered
     const startRaised = Math.random() < 0.5;
@@ -79,7 +85,6 @@ export class PrairieDog
    */
   raise()
   {
-    // Use factory-computed raised offset so ~2/3 of the body is above ground
     this.targetHeight = PrairieDogFactory.raisedOffset;
     this.animationState = 'raising';
   }
@@ -89,7 +94,6 @@ export class PrairieDog
    */
   lower()
   {
-    // Use factory-computed lowered offset so the whole body is below ground
     this.targetHeight = PrairieDogFactory.loweredOffset;
     this.animationState = 'lowering';
   }
@@ -133,10 +137,16 @@ export class PrairieDogFactory
   static prairieDogs = [];
 
   /**
-   * Shared InstancedMesh for all prairie dogs
+   * Prairie dogs close enough to show their fur, and the rest. Only the ones above ground are in them.
    * @type {THREE.InstancedMesh|null}
    */
-  static instancedMesh = null;
+  static nearMesh = null;
+  static farMesh = null;
+
+  /**
+   * Draw the fur at all. Off at low quality.
+   */
+  static fur = true;
 
   /**
    * Every mound, in one mesh
@@ -145,16 +155,10 @@ export class PrairieDogFactory
   static moundMesh = null;
 
   /**
-   * Shared geometry from loaded GLB model
+   * Coarse shell that bullets hit
    * @type {THREE.BufferGeometry|null}
    */
-  static sharedGeometry = null;
-
-  /**
-   * Shared material from loaded GLB model
-   * @type {THREE.Material|null}
-   */
-  static sharedMaterial = null;
+  static hitGeometry = null;
 
   /**
    * Scene reference
@@ -175,34 +179,17 @@ export class PrairieDogFactory
   static impactDetector = null;
 
   /**
-   * Bounding box of the model in *world space* after applying base rotation and scale,
-   * but before any translation. Used to compute how much of the body is above ground.
-   * @type {THREE.Box3|null}
-   */
-  static worldBounds = null;
-
-  /**
-   * Precomputed heights (along world Y) after rotation and scale.
-   * height = maxY - minY
-   * @type {number}
-   */
-  static modelHeight = 0;
-
-  /**
-   * Precomputed raised and lowered offsets along Y so:
-   * - lowered: whole body is below ground (maxY <= 0)
-   * - raised: 2/3 of the body height is above ground
-   * These are *offsets* added to basePosition.y when updating instances.
+   * Heights of the feet over the ground, when up and when down in the burrow (m)
    * @type {number}
    */
   static raisedOffset = 0;
   static loweredOffset = 0;
 
   /**
-   * Computed scale factor to achieve target height
+   * Scale that makes the model the height set in the config
    * @type {number}
    */
-  static computedScale = 1.0;
+  static scale = 1;
 
   /**
    * Radius of the burrow, from the width of the body
@@ -211,154 +198,102 @@ export class PrairieDogFactory
   static holeRadius = 0.1;
 
   /**
-   * Offset to center prairie dog horizontally in mound
-   * @type {number}
-   */
-  static modelCenterOffsetX = 0;
-  static modelCenterOffsetZ = 0;
-
-  /**
-   * Reusable objects for matrix updates
-   */
-  static instanceMatrix = new THREE.Matrix4();
-  static instancePosition = new THREE.Vector3();
-  static instanceRotation = new THREE.Quaternion();
-  static instanceScale = new THREE.Vector3(1, 1, 1);
-
-  /**
-   * Base rotation quaternion - rotate 90 degrees around X axis to stand up
-   * (model is on its back, needs to be rotated to stand upright)
-   */
-  static baseRotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
-
-  /**
    * Initialize factory with pre-loaded model
    * @param {THREE.Scene} scene - Three.js scene
    * @param {Object} config - Configuration from Config.PRAIRIE_DOG_CONFIG
-   * @param {Object} preloadedModel - Optional pre-loaded model from ModelManager {geometry, material}
-   * @returns {Promise<void>} Promise that resolves when initialized
+   * @param {Object} model - Pre-loaded model from ModelManager, made by tools/make_prairie_dog.py
+   * @param {Object} uniforms - Landscape uniforms, for the sun and clouds
    */
-  static async init(scene, config, preloadedModel = null)
+  static init(scene, config, model, uniforms)
   {
-    if (PrairieDogFactory.instancedMesh)
-    {
-      // Already initialized
-      return;
-    }
+    if (PrairieDogFactory.nearMesh) return; // Already initialized
 
     PrairieDogFactory.scene = scene;
     PrairieDogFactory.config = config;
 
-    // Extract geometry and material from pre-loaded model scene
-    const meshes = [];
-    preloadedModel.scene.traverse((child) =>
+    // The model stands on y = 0, looks toward +z, and is centered on its body
+    const shape = (name) => model.scene.getObjectByName(name).geometry.clone();
+    PrairieDogFactory.hitGeometry = shape('hit');
+    PrairieDogFactory.hitGeometry.computeBoundingBox();
+    const box = PrairieDogFactory.hitGeometry.boundingBox;
+    PrairieDogFactory.scale = config.targetHeight / box.max.y;
+    PrairieDogFactory.holeRadius = box.max.x * PrairieDogFactory.scale + 0.02;
+
+    // Down: the top of the biggest one just under the ground. Up: standing in the mouth of the hole.
+    PrairieDogFactory.loweredOffset = -config.targetHeight * 1.12 - 0.02;
+    PrairieDogFactory.raisedOffset = config.moundHeight * 0.6;
+
+    const material = PrairieDogFactory.createMaterial(uniforms);
+    const place = (name) =>
     {
-      if (child.isMesh)
+      const mesh = new THREE.InstancedMesh(shape(name), material, config.count);
+      mesh.name = `Prairie dogs ${name}`;
+      mesh.setColorAt(0, new THREE.Color(1, 1, 1)); // Makes room for the tints
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      return mesh;
+    };
+    PrairieDogFactory.nearMesh = place('near');
+    PrairieDogFactory.farMesh = place('far');
+  }
+
+  /** Dull fur with glossy eyes, nose and claws. They breathe, and look around. */
+  static createMaterial(uniforms)
+  {
+    return weather(new THREE.MeshStandardMaterial(
+    {
+      vertexColors: true,
+      side: THREE.DoubleSide, // Locks of fur are seen from both sides
+      metalness: 0
+    }), uniforms,
+    {
+      key: 'prairie-dog',
+      surface: `
+        // Alpha is 1 on fur and 0 on the bare parts
+        float fur = smoothstep(0.3, 0.7, vColor.a);
+        float strand = texture2D(uNoise, vec2((vDog.x + vDog.z) * 9.0, vDog.y * 1.6)).r;
+        diffuseColor.rgb *= mix(1.0, 0.72 + 0.56 * strand, fur);
+        // Light gets through the hair around the outline
+        float edge = 1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition)));
+        diffuseColor.rgb *= 1.0 + 0.55 * fur * edge * edge * edge;
+        rough = mix(0.16, 0.95, fur);`,
+      extend: (shader) =>
       {
-        meshes.push(child);
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', `#include <common>
+            varying vec3 vDog;
+            uniform float uTime;
+            float dogChance(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
+            // They hold still, then snap the head round to look somewhere else
+            float dogLook(float seed)
+            {
+              float t = uTime * 0.28 + seed * 31.0, i = floor(t);
+              return mix(dogChance(i - 1.0 + seed), dogChance(i + seed), smoothstep(0.0, 0.09, t - i)) * 2.0 - 1.0;
+            }`)
+          .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+            float dogSeed = dogChance(floor(instanceMatrix[3].x * 10.0) * 0.013 + floor(instanceMatrix[3].z * 10.0) * 0.0071);
+            float dogTurn = dogLook(dogSeed) * 0.75 * smoothstep(0.255, 0.335, position.y);
+            mat2 dogSpin = mat2(cos(dogTurn), -sin(dogTurn), sin(dogTurn), cos(dogTurn));
+            objectNormal.xz = dogSpin * objectNormal.xz;`)
+          .replace('#include <begin_vertex>', `#include <begin_vertex>
+            vDog = position;
+            transformed.xz = dogSpin * transformed.xz;
+            float dogBreath = sin(uTime * 7.0 + dogSeed * 40.0) * 0.012;
+            transformed.xz *= 1.0 + dogBreath * smoothstep(0.06, 0.14, position.y) * (1.0 - smoothstep(0.20, 0.27, position.y));`);
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nvarying vec3 vDog;')
+          // Fur takes the light of the body under it, whichever way a lock is turned
+          .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
       }
     });
+  }
 
-    if (meshes.length === 0)
-    {
-      throw new Error('PrairieDog: No meshes found in GLB model');
-    }
-
-    // Use first mesh (or merge if multiple)
-    const firstMesh = meshes[0];
-    PrairieDogFactory.sharedGeometry = firstMesh.geometry.clone();
-    PrairieDogFactory.sharedMaterial = firstMesh.material.clone();
-
-    // If multiple meshes, merge geometries
-    if (meshes.length > 1)
-    {
-      const geometries = meshes.map(m => m.geometry.clone());
-      const mergedGeometry = mergeGeometries(geometries);
-      PrairieDogFactory.sharedGeometry = mergedGeometry;
-    }
-
-    // Calculate bounding box to determine model height
-    // After rotating 90° around X-axis, the original Z dimension becomes Y (vertical)
-    PrairieDogFactory.sharedGeometry.computeBoundingBox();
-    const localBox = PrairieDogFactory.sharedGeometry.boundingBox.clone();
-
-    // Original model height in Z dimension (before rotation)
-    const originalHeight = localBox.max.z - localBox.min.z;
-
-    // Calculate scale factor to achieve target height
-    // After rotation, Z becomes Y, so we scale to make originalHeight * scale = targetHeight
-    const targetHeight = config.targetHeight || btk.Conversions.inchesToMeters(16);
-    const scale = originalHeight > 0 ? (targetHeight / originalHeight) : 1.0;
-
-    // Store the computed scale for use in rendering
-    PrairieDogFactory.computedScale = scale;
-
-    const rotation = PrairieDogFactory.baseRotation;
-    const transform = new THREE.Matrix4().compose(
-      new THREE.Vector3(0, 0, 0),
-      rotation,
-      new THREE.Vector3(scale, scale, scale)
-    );
-
-    // World-space bounds for a prairie dog positioned at the origin
-    const worldBox = new THREE.Box3().copy(localBox).applyMatrix4(transform);
-    PrairieDogFactory.worldBounds = worldBox;
-    PrairieDogFactory.modelHeight = worldBox.max.y - worldBox.min.y;
-
-    // The head and chest, without the tail, decide where the body is and how wide a hole it needs
-    const body = new THREE.Box3(),
-      point = new THREE.Vector3();
-    const points = PrairieDogFactory.sharedGeometry.attributes.position;
-    for (let i = 0; i < points.count; i++)
-    {
-      point.fromBufferAttribute(points, i).applyMatrix4(transform);
-      if (point.y > (worldBox.min.y + worldBox.max.y) / 2) body.expandByPoint(point);
-    }
-    PrairieDogFactory.holeRadius = Math.max(body.max.x - body.min.x, body.max.z - body.min.z) / 2 + 0.02;
-
-    // Store offset to center the body in the mound
-    PrairieDogFactory.modelCenterOffsetX = -(body.min.x + body.max.x) / 2;
-    PrairieDogFactory.modelCenterOffsetZ = -(body.min.z + body.max.z) / 2;
-
-    // Compute offsets so:
-    // - Lowered: whole body is below ground (maxY <= 0)
-    // - Raised: standing in the mouth of the hole, feet just below the rim of the mound
-    //
-    // When we place an instance with basePosition.y and currentHeight = h,
-    // the vertical extent is:
-    //   [baseY + h + worldMinY, baseY + h + worldMaxY]
-    //
-    // Ground plane is at baseY (Landscape.getHeightAt), currently 0.
-    // So we can reason with baseY = 0, and just solve for h.
-    const H = PrairieDogFactory.modelHeight;
-    if (H > 0)
-    {
-      // Lowered: bring the top just below ground (slight epsilon underground)
-      const epsilon = 0.01;
-      PrairieDogFactory.loweredOffset = -worldBox.max.y - epsilon;
-
-      // Raised: feet partway up the mound
-      PrairieDogFactory.raisedOffset = -worldBox.min.y + config.moundHeight * 0.6;
-    }
-    else
-    {
-      // Fallback: no height, keep defaults
-      PrairieDogFactory.loweredOffset = 0;
-      PrairieDogFactory.raisedOffset = 0;
-    }
-
-    // Create InstancedMesh (will be resized when we know the count)
-    PrairieDogFactory.instancedMesh = new THREE.InstancedMesh(
-      PrairieDogFactory.sharedGeometry,
-      PrairieDogFactory.sharedMaterial,
-      config.count
-    );
-    PrairieDogFactory.instancedMesh.castShadow = true;
-    PrairieDogFactory.instancedMesh.receiveShadow = true;
-    PrairieDogFactory.instancedMesh.frustumCulled = false;
-    // Set render order so prairie dog renders before mound (behind it)
-    PrairieDogFactory.instancedMesh.renderOrder = -1;
-    scene.add(PrairieDogFactory.instancedMesh);
+  /** @param {boolean} on - Draw the fur on the closer ones */
+  static setFur(on)
+  {
+    PrairieDogFactory.fur = on;
+    if (PrairieDogFactory.nearMesh) PrairieDogFactory.refresh();
   }
 
   /**
@@ -368,7 +303,7 @@ export class PrairieDogFactory
    */
   static create(position)
   {
-    if (!PrairieDogFactory.instancedMesh)
+    if (!PrairieDogFactory.nearMesh)
     {
       throw new Error('PrairieDogFactory: Must call init() before create()');
     }
@@ -379,43 +314,49 @@ export class PrairieDogFactory
     // All vertical motion is handled via currentHeight (raised/lowered offsets).
     const prairieDog = new PrairieDog(position.clone(), instanceIndex);
 
-    // Start prairie dogs in lowered position (constructor already sets this)
-
     PrairieDogFactory.prairieDogs.push(prairieDog);
-
-    PrairieDogFactory.updateInstanceMatrix(prairieDog);
 
     return prairieDog;
   }
 
   /**
-   * Update instance matrix for a single prairie dog
-   * @param {PrairieDog} prairieDog - Prairie dog instance
-   * @private
+   * Where a prairie dog is, which way it faces, and how big it is
+   * @param {PrairieDog} prairieDog
+   * @param {number} height - Of the feet over the ground (m)
+   * @param {THREE.Matrix4} out
+   * @returns {THREE.Matrix4} out
    */
-  static updateInstanceMatrix(prairieDog)
+  static pose(prairieDog, height, out)
   {
-    const worldPos = prairieDog.getWorldPosition();
-    // Center the prairie dog horizontally in the mound
-    PrairieDogFactory.instancePosition.set(
-      worldPos.x + PrairieDogFactory.modelCenterOffsetX,
-      worldPos.y,
-      worldPos.z + PrairieDogFactory.modelCenterOffsetZ
-    );
+    const
+    {
+      x,
+      y,
+      z
+    } = prairieDog.basePosition;
+    const scale = PrairieDogFactory.scale * prairieDog.size;
+    return out.makeRotationY(prairieDog.heading).scale(new THREE.Vector3(scale, scale, scale)).setPosition(x, y + height, z);
+  }
 
-    // Use base rotation (90 degrees around X axis to stand up)
-    PrairieDogFactory.instanceRotation.copy(PrairieDogFactory.baseRotation);
-
-    // Apply computed scale (calculated to achieve target height)
-    PrairieDogFactory.instanceScale.set(PrairieDogFactory.computedScale, PrairieDogFactory.computedScale, PrairieDogFactory.computedScale);
-
-    PrairieDogFactory.instanceMatrix.compose(
-      PrairieDogFactory.instancePosition,
-      PrairieDogFactory.instanceRotation,
-      PrairieDogFactory.instanceScale
-    );
-
-    PrairieDogFactory.instancedMesh.setMatrixAt(prairieDog.instanceIndex, PrairieDogFactory.instanceMatrix);
+  /** Put every prairie dog that is above ground into the meshes */
+  static refresh()
+  {
+    const near = PrairieDogFactory.nearMesh,
+      far = PrairieDogFactory.farMesh,
+      matrix = new THREE.Matrix4();
+    near.count = far.count = 0;
+    for (const dog of PrairieDogFactory.prairieDogs)
+    {
+      if (dog.currentHeight <= PrairieDogFactory.loweredOffset) continue;
+      const mesh = PrairieDogFactory.fur && dog.basePosition.z > -FUR_RANGE ? near : far;
+      mesh.setMatrixAt(mesh.count, PrairieDogFactory.pose(dog, dog.currentHeight, matrix));
+      mesh.setColorAt(mesh.count++, dog.tint);
+    }
+    for (const mesh of [near, far])
+    {
+      mesh.visible = mesh.count > 0;
+      mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
+    }
   }
 
   /**
@@ -484,6 +425,7 @@ export class PrairieDogFactory
     PrairieDogFactory.moundMesh = new THREE.Mesh(geometry, landscape.bermMaterial);
     PrairieDogFactory.moundMesh.frustumCulled = false;
     PrairieDogFactory.scene.add(PrairieDogFactory.moundMesh);
+    PrairieDogFactory.refresh();
   }
 
   static disposeMounds()
@@ -500,7 +442,7 @@ export class PrairieDogFactory
    */
   static updateAll(dt)
   {
-    if (!PrairieDogFactory.instancedMesh || !PrairieDogFactory.config)
+    if (!PrairieDogFactory.nearMesh)
     {
       return;
     }
@@ -576,8 +518,6 @@ export class PrairieDogFactory
           prairieDog.currentHeight = newHeight;
         }
 
-        // Update instance matrices
-        PrairieDogFactory.updateInstanceMatrix(prairieDog);
         needsUpdate = true;
       }
       // Handle random up/down when idle
@@ -616,10 +556,7 @@ export class PrairieDogFactory
       }
     }
 
-    if (needsUpdate)
-    {
-      PrairieDogFactory.instancedMesh.instanceMatrix.needsUpdate = true;
-    }
+    if (needsUpdate) PrairieDogFactory.refresh();
   }
 
   /**
@@ -631,7 +568,6 @@ export class PrairieDogFactory
     if (index >= 0 && index < PrairieDogFactory.prairieDogs.length)
     {
       const prairieDog = PrairieDogFactory.prairieDogs[index];
-      // Use factory-computed raised offset so ~2/3 of the body is above ground
       prairieDog.raise();
     }
   }
@@ -684,12 +620,13 @@ export class PrairieDogFactory
   }
 
   /**
-   * Get shared geometry (for impact detection)
-   * @returns {THREE.BufferGeometry|null} Shared geometry
+   * The shell bullets hit, where a prairie dog stands when it is up
+   * @param {PrairieDog} prairieDog
+   * @returns {THREE.BufferGeometry} A new geometry, in world space
    */
-  static getGeometry()
+  static hitShell(prairieDog)
   {
-    return PrairieDogFactory.sharedGeometry;
+    return PrairieDogFactory.hitGeometry.clone().applyMatrix4(PrairieDogFactory.pose(prairieDog, PrairieDogFactory.raisedOffset, new THREE.Matrix4()));
   }
 
   /**
@@ -697,31 +634,23 @@ export class PrairieDogFactory
    */
   static dispose()
   {
-    // Clean up prairie dog mesh
-    if (PrairieDogFactory.instancedMesh && PrairieDogFactory.scene)
+    for (const mesh of [PrairieDogFactory.nearMesh, PrairieDogFactory.farMesh])
     {
-      PrairieDogFactory.scene.remove(PrairieDogFactory.instancedMesh);
-      PrairieDogFactory.instancedMesh.geometry.dispose();
-      if (PrairieDogFactory.instancedMesh.material)
-      {
-        PrairieDogFactory.instancedMesh.material.dispose();
-      }
-      PrairieDogFactory.instancedMesh = null;
+      if (!mesh) continue;
+      mesh.removeFromParent();
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+      mesh.dispose();
     }
+    PrairieDogFactory.nearMesh = PrairieDogFactory.farMesh = null;
+    if (PrairieDogFactory.hitGeometry) PrairieDogFactory.hitGeometry.dispose();
+    PrairieDogFactory.hitGeometry = null;
 
     PrairieDogFactory.disposeMounds();
 
-    // Reset all static state
-    PrairieDogFactory.sharedGeometry = null;
-    PrairieDogFactory.sharedMaterial = null;
     PrairieDogFactory.prairieDogs = [];
     PrairieDogFactory.scene = null;
     PrairieDogFactory.config = null;
     PrairieDogFactory.impactDetector = null;
-    PrairieDogFactory.worldBounds = null;
-    PrairieDogFactory.modelHeight = 0;
-    PrairieDogFactory.raisedOffset = 0;
-    PrairieDogFactory.loweredOffset = 0;
-    PrairieDogFactory.computedScale = 1;
   }
 }

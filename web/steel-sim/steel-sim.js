@@ -767,6 +767,7 @@ class SteelSimulator
     this.prairieDogsEnabled = prairieDogsCheckbox ? prairieDogsCheckbox.checked : true;
     if (this.prairieDogsEnabled)
     {
+      PrairieDogFactory.setFur(this.quality.level.fur);
       this.landscape.createPrairieDogs();
     }
 
@@ -1217,9 +1218,7 @@ class SteelSimulator
       RangeSignFactory.create(
       {
         position: signPosition,
-        text: `${distanceYards}`,
-        scene: this.scene,
-        textureManager: this.textureManager
+        text: `${distanceYards}`
       });
 
       // Create berm behind rack if enabled (default true)
@@ -1308,7 +1307,7 @@ class SteelSimulator
     BermFactory.mergeBerms(this.scene, this.impactDetector);
 
     // Merge all range signs into single meshes with texture atlas and register for impact detection
-    RangeSignFactory.mergeSigns(this.scene, this.impactDetector);
+    RangeSignFactory.mergeSigns(this.scene, this.landscape.uniforms, this.impactDetector);
 
     // Register target rack frames (beam and posts)
     const racks = TargetRackFactory.getAll();
@@ -1322,40 +1321,16 @@ class SteelSimulator
 
     // Register prairie dog hunting targets
     const prairieDogs = PrairieDogFactory.getAll();
-    const sharedGeometry = PrairieDogFactory.getGeometry();
-    if (sharedGeometry && prairieDogs.length > 0)
+    if (prairieDogs.length > 0)
     {
-      // Use computed scale (calculated to achieve target height)
-      const scale = PrairieDogFactory.computedScale;
-
-      // Create rotation matrix for 90 degrees around X axis (same as instance rendering)
-      const rotationMatrix = new THREE.Matrix4().makeRotationX(Math.PI / 2);
-
       for (const prairieDog of prairieDogs)
       {
-        // Clone geometry and apply transforms to match instance rendering
-        const geometry = sharedGeometry.clone();
-        const basePos = prairieDog.basePosition;
-
-        // Apply scale first
-        geometry.scale(scale, scale, scale);
-
-        // Apply rotation (90 degrees around X axis to stand up)
-        geometry.applyMatrix4(rotationMatrix);
-
-        // Position geometry at the same raised height used by the instanced mesh.
-        // Visual prairie dog position is basePos.y + PrairieDogFactory.raisedOffset,
-        // so we use that here to keep the collider in sync.
-        geometry.translate(basePos.x + PrairieDogFactory.modelCenterOffsetX, basePos.y + PrairieDogFactory.raisedOffset, basePos.z + PrairieDogFactory.modelCenterOffsetZ);
-
-        // Register with ImpactDetector
-        // Store prairie dog index in userData for impact handling
-        const objectId = this.impactDetector.addMeshFromGeometry(geometry,
+        // The index says which one was hit
+        prairieDog.objectId = this.impactDetector.addMeshFromGeometry(PrairieDogFactory.hitShell(prairieDog),
         {
           type: 'prairieDog',
           index: prairieDog.instanceIndex
         });
-        prairieDog.objectId = objectId;
       }
 
       // Store impactDetector reference for respawn re-enabling
@@ -2126,6 +2101,7 @@ class SteelSimulator
     if (!this.landscape || !this.scope) return;
     this.landscape.setQuality(level);
     BermFactory.setRockShare(level.rocks);
+    PrairieDogFactory.setFur(level.fur);
     SteelTargetFactory.setLinkSides(level.linkSides);
     this.compositionRenderer.setPixelRatioLimit(level.pixelRatio);
     this.scope.setQuality(level);

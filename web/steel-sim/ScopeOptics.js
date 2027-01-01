@@ -12,7 +12,8 @@ from './Trace.js';
  * ScopeOptics - what the air and the glass do to the picture.
  *
  * One pass turns the raw scene into what the shooter sees: heat shimmer carried by the
- * real wind, focus blur by distance, bullet trace, and exposure. Angles are in mils
+ * real wind, focus blur by distance, bullet trace, the bend and color fringe
+ * of the glass near the rim, and exposure. Angles are in mils
  * with y up, so everything holds at any magnification.
  */
 
@@ -35,6 +36,13 @@ const DRIFT_SHARE = 0.7;
 const DRIFT_REACH = 400; // m, evens out how much faster near air streams past than far air
 const RISE = 0.7; // m/s, warm air climbing
 const CHURN_WIDTH = 3; // mils one tile of eddies in a bullet's wake covers
+
+// What the glass does toward the rim of the eyepiece. Inside GLASS_CLEAR, as a share of the radius,
+// the picture is untouched, so nothing near the crosshair ever moves.
+const GLASS_CLEAR = 0.50;
+const GLASS_BEND = 0.020; // How far the rim is pulled out of place, in picture heights
+const GLASS_FRINGE = 0.0042; // How far red and blue come apart there
+const GLASS_SOFT = 0.0030; // How soft it gets there
 
 // Shimmer is too fine to see at low magnification. View heights in mils:
 const FOV_CLEAR = 42; // None at this and wider, about 8x
@@ -84,6 +92,10 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
         value: 100
       },
       uBlur:
+      {
+        value: 1
+      },
+      uGlass:
       {
         value: 1
       },
@@ -139,7 +151,7 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
       varying vec2 vUv;
       uniform sampler2D uPicture, uNoise;
       uniform highp sampler2D uDepth;
-      uniform float uNear, uFar, uFovMil, uFocus, uBlur, uMirage, uPixels;
+      uniform float uNear, uFar, uFovMil, uFocus, uBlur, uGlass, uMirage, uPixels;
       uniform vec4 uSlabs[${MAX_SLABS}]; // drift x, drift y (in patterns), distance m, thickness m
       uniform float uSlabGround[${MAX_SLABS}]; // where the ground under each slab sits in the picture, mils
       uniform vec4 uTrace[${TRACE_POINTS}]; // x, y, radius, strength
@@ -177,8 +189,15 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
       }
 
       void main() {
-        vec2 m = (vUv - 0.5) * uFovMil;
-        float d = sceneDistance(vUv);
+        // The glass. Straight lines bow near the rim, as they do in any high power scope.
+        vec2 fromAxis = vUv - 0.5;
+        float rim = length(fromAxis) * 2.0;
+        float edge = uGlass * smoothstep(${GLASS_CLEAR.toFixed(2)}, 1.0, rim);
+        edge *= edge;
+        vec2 outward = fromAxis / max(length(fromAxis), 1e-4);
+        vec2 seen = vUv - outward * edge * ${GLASS_BEND.toFixed(4)};
+        vec2 m = (seen - 0.5) * uFovMil;
+        float d = sceneDistance(seen);
 
         // Mirage. Each slab of air holds streaks carried by that slab's own wind, so near air
         // streams past faster than far air.
@@ -229,26 +248,27 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
             float radius = mix(a.z, b.z, t), strength = mix(a.w, b.w, t);
             float x = length(off) / radius;
             if (x < ${TRACE_REACH.toFixed(1)}) {
-              float rim = smoothstep(${TRACE_REACH.toFixed(1)}, 1.0, x) * smoothstep(0.25, 0.95, x);
+              float side = smoothstep(${TRACE_REACH.toFixed(1)}, 1.0, x) * smoothstep(0.25, 0.95, x);
               float core = smoothstep(1.0, 0.0, x);
-              float weight = strength * strength * (rim + core) + 1e-5;
+              float weight = strength * strength * (side + core) + 1e-5;
               // A thin streak needs a sharper bend to show at all
-              wake += weight * (radius + 0.0022 * uFovMil) * strength * (off / (length(off) + 1e-4) * (0.34 * rim - 0.20 * core) + churn * 0.13 * (core + 0.5 * rim));
+              wake += weight * (radius + 0.0022 * uFovMil) * strength * (off / (length(off) + 1e-4) * (0.80 * side - 0.48 * core) + churn * 0.20 * (core + 0.5 * side));
               total += weight;
-              vapor = max(vapor, strength * (core * 0.44 + rim * 0.13) * (1.0 + 0.22 * clamp(churn.y, -1.5, 1.5)));
+              vapor = max(vapor, strength * (core * 0.32 + side * 0.11) * (1.0 + 0.22 * clamp(churn.y, -1.5, 1.5)));
             }
           }
         }
         if (total > 0.0) wake /= total;
 
-        // A ripple, never a smear: at most 0.25% of the view, however close the bullet is
-        float most = 0.0025 * uFovMil;
+        // A ripple, never a smear: at most 0.45% of the view, however close the bullet is
+        float most = 0.0045 * uFovMil;
         shift += wake * most / (most + length(wake));
 
         // Focus blur: dioptre error between this depth and the focus setting, capped at 1 mil
         float circle = uBlur * min(16.0 * abs(1.0 / max(d, 4.0) - 1.0 / uFocus), 1.0);
-        vec2 at = vUv + shift / uFovMil;
-        vec3 col = vec3(0.0);
+        vec2 at = seen + shift / uFovMil;
+        circle += edge * ${GLASS_SOFT.toFixed(4)} * uFovMil;
+        vec3 col = vec3(0.0), light = vec3(0.0);
         float px = circle / uFovMil * uPixels;
         if (px < 0.35) {
           col = textureLod(uPicture, at, 0.0).rgb;
@@ -258,15 +278,21 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
             float r = sqrt((float(i) + 0.5) / float(BLUR_TAPS)) * circle / uFovMil;
             float an = float(i) * 2.3999632 + spin;
             // Limit single glints so they do not speckle the blur
-            col += min(textureLod(uPicture, at + vec2(cos(an), sin(an)) * r, 0.0).rgb, vec3(4.0));
+            // Each tap is one color of light, and the glass bends each a little differently
+            float hue = fract(float(i) * 0.6180340 + 0.25);
+            vec3 tint = clamp(vec3(1.5 - 3.0 * hue, 1.5 - abs(3.0 * hue - 1.5) * 1.5, 3.0 * hue - 1.5), 0.0, 1.0);
+            tint = mix(vec3(1.0), tint, min(edge * 6.0, 1.0));
+            vec2 tap = at + vec2(cos(an), sin(an)) * r + outward * (hue - 0.5) * edge * ${GLASS_FRINGE.toFixed(4)};
+            col += tint * min(textureLod(uPicture, tap, 0.0).rgb, vec3(4.0));
+            light += tint;
           }
-          col /= float(BLUR_TAPS);
+          col /= max(light, vec3(1e-3));
         }
         col *= 1.0 + ${SHADE.toFixed(2)} * clamp(streaks / ${SHADE_FULL.toFixed(2)}, -1.0, 1.0);
         col += vapor * vec3(0.42, 0.45, 0.48);
 
         // The edge of the eyepiece is a little darker
-        col *= 1.0 - 0.30 * smoothstep(0.55, 1.0, length(vUv - 0.5) * 2.0);
+        col *= 1.0 - 0.30 * smoothstep(0.55, 1.0, rim) - 0.22 * uGlass * smoothstep(0.90, 1.0, rim);
         gl_FragColor = vec4(grade(film(col)), 1.0);
         #include <colorspace_fragment>
       }
@@ -318,6 +344,7 @@ export class ScopeOptics
     u.uFocus.value = Math.max(state.focus, 5);
     u.uPixels.value = state.pixels;
     u.uBlur.value = state.effects ? 1 : 0;
+    u.uGlass.value = state.effects && !state.chase ? 1 : 0;
     u.uTrailCount.value = Trace.project(camera, u.uTrace.value, u.uTrailBox.value, u.uTrailRange.value, fovMil, state.chase);
 
     camera.matrixWorld.extractBasis(this.right, this.up, this.forward);

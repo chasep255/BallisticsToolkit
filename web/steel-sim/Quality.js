@@ -12,6 +12,7 @@ const LEVELS = {
     brush: 1,
     treeDetail: 1,
     rocks: 1, // Share of the loose rocks on the berms
+    fur: true, // On the closer prairie dogs
     linkSides: [12, 5], // Chain link mesh: steps around the oval, sides of the wire
     terrainStep: 1, // Use every n-th ground grid line
     fineSky: true,
@@ -28,6 +29,7 @@ const LEVELS = {
     brush: 0.7,
     treeDetail: 0.6,
     rocks: 0.6,
+    fur: true,
     linkSides: [8, 4],
     terrainStep: 1,
     fineSky: false,
@@ -44,6 +46,7 @@ const LEVELS = {
     brush: 0.3,
     treeDetail: 0.28,
     rocks: 0.25,
+    fur: false,
     linkSides: [6, 3],
     terrainStep: 2,
     fineSky: false,
@@ -66,6 +69,7 @@ LEVELS.lowest = {
   grass: 0.04,
   brush: 0,
   rocks: 0,
+  fur: false,
   blurTaps: 6,
   airSlabs: 3
 };

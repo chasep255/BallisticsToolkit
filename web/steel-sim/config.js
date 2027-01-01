@@ -159,14 +159,11 @@ export function initConfig()
   // ===== PRAIRIE DOG CONFIGURATION =====
   Config.PRAIRIE_DOG_CONFIG = {
     count: 50, // Medium number (20-50 range)
-    modelPath: '../models/prairie dog.glb',
     scatterWidth: Config.LANDSCAPE_CONFIG.groundWidth * 0.75, // 80% of ground width
     minRange: btk.Conversions.yardsToMeters(100), // Minimum range (100 yards)
     maxRange: btk.Conversions.yardsToMeters(1000), // Maximum range (1000 yards)
-    raisedHeight: 0.3, // Height when raised (meters)
-    loweredHeight: -0.5, // Height when down (meters, negative = underground)
     animationSpeed: 0.5, // Raise/lower speed (m/s)
-    targetHeight: btk.Conversions.inchesToMeters(16), // Target height in meters (16 inches default)
+    targetHeight: btk.Conversions.inchesToMeters(16), // Standing height of an average one
     moundHeight: btk.Conversions.inchesToMeters(6) // Dirt piled around the hole
   };
 
@@ -301,13 +298,12 @@ export function initConfig()
   // ===== RANGE SIGN CONFIGURATION =====
   Config.RANGE_SIGN_CONFIG = {
     postHeight: btk.Conversions.yardsToMeters(1.0), // 1 yard
-    postWidth: btk.Conversions.inchesToMeters(4), // 4 inches
+    postWidth: btk.Conversions.inchesToMeters(3.5), // A 4x4
     signWidth: btk.Conversions.inchesToMeters(24), // 24 inches
     signHeight: btk.Conversions.inchesToMeters(12), // 12 inches
-    signThickness: btk.Conversions.inchesToMeters(2), // 1 inch
-    textFont: 'bold 180px Arial',
-    canvasWidth: 512,
-    canvasHeight: 256
+    signThickness: btk.Conversions.inchesToMeters(0.75), // Plywood
+    canvasWidth: 768, // Pixels painted per sign
+    canvasHeight: 384
   };
 
   // ===== TARGET RACK CONFIGURATIONS =====
