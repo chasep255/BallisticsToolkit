@@ -444,6 +444,23 @@ export class SteelTarget
     SteelTargetFactory.updateInstanceAttributes(this);
   }
 
+  /** Its share of the instanced meshes: the plate, and each chain with the ring at its end */
+  getInstances()
+  {
+    const data = SteelTargetFactory.instanceData.get(this);
+    if (!data) return [];
+    const plate = {
+      mesh: data.isOval ? SteelTargetFactory.ovalInstancedMesh : SteelTargetFactory.rectInstancedMesh,
+      first: data.instanceId,
+      count: 1
+    };
+    return [plate, ...this.chains.map(chain => ({
+      mesh: SteelTargetFactory.chainMesh,
+      first: chain.firstLink,
+      count: chain.links + 1
+    }))];
+  }
+
   /**
    * Update texture in atlas
    */

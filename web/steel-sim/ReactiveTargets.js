@@ -262,6 +262,17 @@ class ReactiveTarget extends TargetRack
     return arm;
   }
 
+  /** Its share of the instanced meshes */
+  getInstances()
+  {
+    const share = (mesh, { index }) => ({
+      mesh,
+      first: index,
+      count: 1
+    });
+    return [...this.plates.map(plate => share(ReactiveTargetFactory.plateMesh, plate)), ...this.arms.map(arm => share(ReactiveTargetFactory.armMesh, arm))];
+  }
+
   /** Draw nothing but the bars: there are no chains or eye bolts */
   getFittings()
   {

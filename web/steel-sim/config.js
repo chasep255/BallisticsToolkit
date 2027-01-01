@@ -37,7 +37,8 @@ export const DEFAULT_PARAMS = {
 };
 
 // Popular loads, in the units of the menu. Velocities and BCs are the makers' where they publish
-// them. The .284 and .375 are typical handloads, and the .22 and .50 bullet lengths are approximate.
+// them. The 6mm BR, 6 Dasher, .284, 7-6.5 PRCW and .375 are typical handloads. Bullet lengths of the .22,
+// 108 gr 6mm, .300 Blackout, .338 ARC, 8.6 Blackout and .50 are approximate.
 // So are the BC, length and twist of the 20 mm, whose weight and velocity are the makers'.
 export const LOAD_PRESETS = [
   {
@@ -67,6 +68,33 @@ export const LOAD_PRESETS = [
     }]
   },
   {
+    cartridge: '6mm BR',
+    recoil: 'Light',
+    loads: [
+    {
+      name: '105 gr Hybrid, handload',
+      mv: 2850, bc: 0.275, dragFunction: 'G7', diameter: 0.243, weight: 105, length: 1.256, twist: 8, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '6 Dasher',
+    recoil: 'Light',
+    loads: [
+    {
+      name: '105 gr Hybrid, handload',
+      mv: 2960, bc: 0.275, dragFunction: 'G7', diameter: 0.243, weight: 105, length: 1.256, twist: 7.5, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '6mm Creedmoor',
+    recoil: 'Light',
+    loads: [
+    {
+      name: '108 gr ELD Match',
+      mv: 2960, bc: 0.270, dragFunction: 'G7', diameter: 0.243, weight: 108, length: 1.25, twist: 7.5, zeroDistance: 100
+    }]
+  },
+  {
     cartridge: '6.5 Creedmoor',
     recoil: 'Light',
     loads: [
@@ -82,6 +110,28 @@ export const LOAD_PRESETS = [
     {
       name: '180 gr Hybrid, F-Class',
       mv: 2800, bc: 0.349, dragFunction: 'G7', diameter: 0.284, weight: 180, length: 1.527, twist: 9, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '7-6.5 PRCW',
+    recoil: 'Light',
+    loads: [
+    {
+      name: '184 gr Hybrid, F-Open',
+      mv: 2900, bc: 0.356, dragFunction: 'G7', diameter: 0.284, weight: 184, length: 1.575, twist: 8.5, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '.300 Blackout',
+    recoil: 'Light',
+    loads: [
+    {
+      name: '190 gr Sub-X, subsonic',
+      mv: 1050, bc: 0.437, dragFunction: 'G1', diameter: 0.308, weight: 190, length: 1.4, twist: 8, zeroDistance: 50
+    },
+    {
+      name: '220 gr Match, subsonic',
+      mv: 1000, bc: 0.629, dragFunction: 'G1', diameter: 0.308, weight: 220, length: 1.48, twist: 8, zeroDistance: 50
     }]
   },
   {
@@ -104,6 +154,24 @@ export const LOAD_PRESETS = [
     {
       name: '225 gr ELD Match',
       mv: 2810, bc: 0.391, dragFunction: 'G7', diameter: 0.308, weight: 225, length: 1.65, twist: 8.5, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '.338 ARC',
+    recoil: 'Light',
+    loads: [
+    {
+      name: '307 gr Sub-X, subsonic',
+      mv: 1050, bc: 0.375, dragFunction: 'G1', diameter: 0.338, weight: 307, length: 1.6, twist: 8, zeroDistance: 50
+    }]
+  },
+  {
+    cartridge: '8.6 Blackout',
+    recoil: 'Light',
+    loads: [
+    {
+      name: '300 gr Match, subsonic',
+      mv: 1025, bc: 0.750, dragFunction: 'G1', diameter: 0.338, weight: 300, length: 1.7, twist: 3, zeroDistance: 50
     }]
   },
   {

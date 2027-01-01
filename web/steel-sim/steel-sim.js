@@ -2309,6 +2309,38 @@ class SteelSimulator
     });
   }
 
+  /** Remember how everything stands that moves and that a bullet is flying past in this frame */
+  notePassing(shot, trajectory, { t0, t1 })
+  {
+    if (!shot.record || t1 <= t0) return;
+    const [from, to] = [t0, t1].map(time =>
+    {
+      const point = trajectory.atTime(time);
+      if (!point) return NaN;
+      const state = point.getState(),
+        position = state.getPosition(),
+        z = position.z;
+      position.delete();
+      state.delete();
+      point.delete();
+      return z;
+    });
+    const past = z => z <= Math.max(from, to) && z >= Math.min(from, to);
+    const body = (creature, group) => past(group.position.z) && shot.record.pass(creature,
+    {
+      group
+    });
+    const steel = (target, z) => past(z) && shot.record.pass(target,
+    {
+      instances: target.getInstances()
+    });
+    for (const boar of BoarFactory.boars) body(boar, boar.boarGroup);
+    for (const zombie of ZombieFactory.zombies) body(zombie, zombie.group);
+    for (const target of SteelTargetFactory.movingTargets) steel(target, target.chains[0].top.z);
+    for (const target of ReactiveTargetFactory.targets)
+      if (target.awake) steel(target, target.bottomLeft.z);
+  }
+
   /** Freeze the range a moment after the last shot strikes, and open the analysis if it was asked for */
   watchLastShot()
   {
@@ -2367,6 +2399,7 @@ class SteelSimulator
 
     this.presentFreeze.capture(this.getMovingUniforms());
     if (this.frozenEvent) this.impactFreeze.apply();
+    this.lastShot.placePassed();
     if (this.prairieDogsEnabled) PrairieDogFactory.showDetail();
     this.landscape.shadows.redraw();
     this.analysis.open(this.lastShot,
@@ -2689,6 +2722,8 @@ class SteelSimulator
       const trajectory = shot.getTrajectory();
       if (!trajectory) continue;
 
+      this.notePassing(shot, trajectory, timeRange);
+
       // Only check the new time range since last frame
       shot.groundTime = this.findGroundImpactTime(trajectory, timeRange.t0, timeRange.t1);
       const impact = this.impactDetector.findFirstImpact(trajectory, timeRange.t0 - 0.001, timeRange.t1 + 0.001);
@@ -2726,6 +2761,7 @@ class SteelSimulator
         // If userData has a target, apply impact
         if (userData.target)
         {
+          shot.record?.struck.add(userData.target.owner ?? userData.target); // All of a star turns when one plate is hit
           strike.way = velocity.clone().normalize();
           strike.punch = punchOf(strike, userData.target.thickness, Math.abs(strike.way.dot(normalVec)));
           if (strike.punch > 1) through = throughPlate(shot.bulletParams, velocity, strike.punch);
@@ -2756,6 +2792,7 @@ class SteelSimulator
         else if (['boar', 'zombie', 'prairieDog'].includes(userData.type))
         {
           absorbed = this.hitCreature(userData, at, velocity, strike);
+          if (absorbed > 0) shot.record?.struck.add(userData.type === 'zombie' ? ZombieFactory.getByObjectId(userData.zombieObjectId) : BoarFactory.getByObjectId(userData.boarObjectId));
           if (absorbed > 0)
           {
             this.hud?.updateImpactStatus(
@@ -2764,7 +2801,11 @@ class SteelSimulator
             });
           }
         }
-        else if (userData.type === 'chain') snapped = userData.plate.hitChain(userData.chain, strike, at);
+        else if (userData.type === 'chain')
+        {
+          shot.record?.struck.add(userData.plate);
+          snapped = userData.plate.hitChain(userData.chain, strike, at);
+        }
 
         // Create dust effect and impact mark via callback
         if (userData.onImpact)

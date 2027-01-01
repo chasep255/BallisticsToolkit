@@ -45,6 +45,8 @@ export class ShotRecord
     this.legs = []; // {shot, points: [{t, x, y, z, v, wx, wy, wz}]}, with the wind as the bullet went by
     this.events = []; // {t, x, y, z, v, name, hit, brushed, then: 'stopped'|'through'|'bounced'}
     this.main = null; // The event the shot is about
+    this.passed = new Map(); // What moves -> how it stood as the bullet went by, see pass()
+    this.struck = new Set(); // The ones it hit
   }
 
   /** A Shot starts writing here. Call before it moves. */
@@ -110,6 +112,55 @@ export class ShotRecord
     this.events.push(event);
     // A target beats anything else, then whatever came first. A flag is only brushed past.
     if (!this.main || (event.hit && !this.main.hit) || (this.main.brushed && !event.brushed)) this.main = event;
+  }
+
+  /**
+   * The bullet is as far downrange as this one, which will have moved by the time it lands
+   * @param {Object} thing - Animal, zombie or target
+   * @param {Object} drawn
+   * @param {THREE.Object3D} [drawn.group] - What it is made of
+   * @param {Object[]} [drawn.instances] - Or its share of instanced meshes, {mesh, first, count}
+   */
+  pass(thing, { group = null, instances = [] })
+  {
+    if (this.passed.has(thing)) return;
+    const objects = [];
+    group?.traverse(object => objects.push(
+    {
+      object,
+      position: object.position.clone(),
+      quaternion: object.quaternion.clone(),
+      scale: object.scale.clone()
+    }));
+    this.passed.set(thing,
+    {
+      objects,
+      matrices: instances.map(({ mesh, first, count }) => ({
+        attribute: mesh.instanceMatrix,
+        from: first * 16,
+        values: mesh.instanceMatrix.array.slice(first * 16, (first + count) * 16)
+      }))
+    });
+  }
+
+  /** Stand the ones it missed where they were as it went by */
+  placePassed()
+  {
+    for (const [thing, { objects, matrices }] of this.passed)
+    {
+      if (this.struck.has(thing)) continue;
+      for (const { object, position, quaternion, scale } of objects)
+      {
+        object.position.copy(position);
+        object.quaternion.copy(quaternion);
+        object.scale.copy(scale);
+      }
+      for (const { attribute, from, values } of matrices)
+      {
+        attribute.array.set(values, from);
+        attribute.needsUpdate = true;
+      }
+    }
   }
 
   get energy()
