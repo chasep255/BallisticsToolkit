@@ -3,6 +3,8 @@
  * Handles Web Audio API context and buffer management, and makes the sounds that depend on the bullet
  */
 
+import { makePlateBreak } from './PlateBreak.js';
+
 const LOG_PREFIX = '[AudioManager]';
 
 // Audio manifest - all audio files to load
@@ -173,6 +175,7 @@ export class AudioManager
     this.cracks = new Set(); // Sonic cracks playing now
     this.softHits = new Map(); // By kind, see SOFT_HITS
     this.hillEcho = null; // See hills()
+    this.nextBreak = null; // The sound of the next plate to break, made ahead as it takes a while
 
     // Pre-created gain nodes for instant playback (node pooling)
     this.gainNodePool = [];
@@ -385,6 +388,15 @@ export class AudioManager
       source.start(context.currentTime + delay);
       return;
     }
+    if (broken)
+    {
+      // Bigger plates break deeper
+      const pitch = Math.min(Math.max((12 / inches) ** 0.25, 0.75), 1.35) * (0.97 + 0.06 * Math.random());
+      this.playFrom(context, this.nextBreak ?? makePlateBreak(), distance, 1.25 * loud, pitch).start(context.currentTime + delay);
+      this.nextBreak = null;
+      this.prepareBreak();
+      return;
+    }
     const off = (s) => Math.abs(Math.log(inches / s));
     const row = HIT_SIZES.reduce((best, s, i) => off(s) < off(HIT_SIZES[best]) ? i : best, 0);
     // Between two recorded sizes the pitch goes with the size
@@ -398,14 +410,19 @@ export class AudioManager
     source.out.disconnect();
     source.out.connect(bright).connect(this.output);
     const from = context.currentTime + delay;
-    if (broken)
-    {
-      // Cracked steel only clanks
-      source.out.gain.setValueAtTime(loud * 1.2, from);
-      source.out.gain.setTargetAtTime(0, from + 0.02, 0.05);
-    }
     const slot = row * HIT_TAKES + Math.floor(Math.random() * HIT_TAKES);
     source.start(from, slot * HIT_SLOT + HIT_LEAD, HIT_LENGTH);
+  }
+
+  /** Have the sound of the next plate to break ready, made when there is time to spare */
+  prepareBreak()
+  {
+    const make = () => this.nextBreak ??= makePlateBreak();
+    if (window.requestIdleCallback) window.requestIdleCallback(make,
+    {
+      timeout: 3000
+    });
+    else setTimeout(make, 1000);
   }
 
   /**
@@ -514,6 +531,7 @@ export class AudioManager
     }
 
     console.log(`${LOG_PREFIX} Loading ${total} audio files...`);
+    this.prepareBreak();
 
     let loaded = 0;
 

@@ -58,6 +58,7 @@ export class Shot
     this.spin = this.bulletParams.spinRate || 0; // rad/s from the rifling, kept when it tumbles
     this.told = false; // The HUD already has its result
     this.record = null; // ShotRecord it writes its path to
+    this.leaving = null; // Collider of the plate it came through, which it cannot hit again
     this.hush = null; // 'all' or 'soft': later hits that would sound like an echo of the first
 
     this.speedOfSound = this.atmosphere.getSpeedOfSound();

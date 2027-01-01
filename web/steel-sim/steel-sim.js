@@ -1291,7 +1291,7 @@ class SteelSimulator
     const targets = [...SteelTargetFactory.getAll(), ...ReactiveTargetFactory.getPlates()];
     for (const target of targets)
     {
-      this.impactDetector.addSteelTarget(
+      target.collider = this.impactDetector.addSteelTarget(
         target.steelTarget,
         STEEL_RADIUS,
         {
@@ -2726,7 +2726,10 @@ class SteelSimulator
 
       // Only check the new time range since last frame
       shot.groundTime = this.findGroundImpactTime(trajectory, timeRange.t0, timeRange.t1);
+      // A plate knocked back hard would overtake the bullet that just came out behind it
+      if (shot.leaving !== null) this.impactDetector.setColliderEnabled(shot.leaving, false);
       const impact = this.impactDetector.findFirstImpact(trajectory, timeRange.t0 - 0.001, timeRange.t1 + 0.001);
+      if (shot.leaving !== null) this.impactDetector.setColliderEnabled(shot.leaving, true);
 
       const first = Math.min(shot.groundTime ?? Infinity, impact?.time ?? Infinity);
       const cloth = this.findClothImpact(trajectory, timeRange.t0, Math.min(timeRange.t1, first));
@@ -2821,6 +2824,7 @@ class SteelSimulator
           shot.told = true; // It was a hit, whatever comes next
           const next = this.goOn(shot, impact.time, at.clone().addScaledVector(strike.way, userData.target.thickness + 0.03), through);
           next.hush ??= 'soft';
+          next.leaving = userData.target.collider;
           this.follow(shot, next);
         }
 

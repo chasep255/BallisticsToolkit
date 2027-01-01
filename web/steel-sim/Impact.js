@@ -29,7 +29,7 @@ export function strikeOf(bullet, speed)
     diameter: bullet.diameter,
     size: clamp(Math.cbrt(energy / TYPICAL.energy), 0.3, 2.8),
     hole: clamp(bullet.diameter / TYPICAL.diameter, 0.6, 3),
-    loud: clamp((momentum / TYPICAL.momentum) ** 0.4, 0.35, 2.2)
+    loud: clamp((momentum / TYPICAL.momentum) ** 0.4, 0.35, 3)
   };
 }
 
