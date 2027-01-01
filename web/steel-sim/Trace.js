@@ -22,8 +22,11 @@ export class Trace
 {
   static trails = new Map(); // shot -> array of points, oldest first
 
-  /** Note where a bullet was `age` seconds ago, and the wind there */
-  static add(shot, x, y, z, windGenerator, age = 0)
+  /**
+   * Note where a bullet was `age` seconds ago, and the wind there
+   * @param {Object} wake - {wide, strong} from wakeOf()
+   */
+  static add(shot, x, y, z, windGenerator, age, wake)
   {
     let trail = Trace.trails.get(shot);
     if (!trail) Trace.trails.set(shot, trail = []);
@@ -36,7 +39,8 @@ export class Trace
       wx: w.x,
       wy: w.y,
       wz: w.z,
-      age
+      age,
+      wake
     });
     w.delete();
   }
@@ -92,11 +96,11 @@ export class Trace
         const x = v.x / depth * 1000,
           y = v.y / depth * 1000;
         // The wake swells a little as it ages
-        const radius = THREE.MathUtils.clamp((0.055 + 0.11 * p.age) / depth * 1000, fovMil * THINNEST, fovMil * (chase ? WIDEST_CHASE : WIDEST));
+        const radius = THREE.MathUtils.clamp((0.055 + 0.11 * p.age) * p.wake.wide / depth * 1000, fovMil * THINNEST * p.wake.wide, fovMil * (chase ? WIDEST_CHASE : WIDEST) * p.wake.wide);
         // The shock wave right at the bullet bends light the most
         const shock = flying ? 1 + 0.6 * Math.exp(-(p.age - newest) / 0.018) : 1;
         const ramp = chase ? THREE.MathUtils.smoothstep(depth, 1, 9) * 0.8 : THREE.MathUtils.clamp((depth - 40) / 90, 0, 1);
-        points[count++].set(x, y, radius, Math.exp(-p.age / FADE_S) * ramp * shock);
+        points[count++].set(x, y, radius, Math.exp(-p.age / FADE_S) * ramp * shock * p.wake.strong);
         const reach = radius * TRACE_REACH;
         box.set(Math.min(box.x, x - reach), Math.min(box.y, y - reach), Math.max(box.z, x + reach), Math.max(box.w, y + reach));
       }

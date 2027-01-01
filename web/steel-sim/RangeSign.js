@@ -21,6 +21,11 @@ import
 from './Environment.js';
 import
 {
+  STUFF
+}
+from './Impact.js';
+import
+{
   ImpactMarkFactory
 }
 from './ImpactMark.js';
@@ -287,8 +292,10 @@ export class RangeSignFactory
     impactDetector.addMeshFromGeometry(geometry.clone(),
     {
       name,
-      soundName: null, // Too quiet to hear from the bench
-      onImpact: (impactPosition, normal) =>
+      soundName: mark,
+      stuff: STUFF.wood,
+      deep: mark === 'wood' ? Config.RANGE_SIGN_CONFIG.postWidth : Config.RANGE_SIGN_CONFIG.signThickness,
+      onImpact: (impactPosition, normal, velocity, strike) =>
       {
         const position = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
         DustCloudFactory.create(
@@ -296,14 +303,16 @@ export class RangeSignFactory
           position,
           color: dust.color,
           kind: dust.kind,
-          size: dust.size,
+          size: dust.size * strike.size,
+          amount: strike.size,
           normal
         });
         ImpactMarkFactory.create(
         {
           kind: mark,
           position,
-          normal
+          normal,
+          size: strike.hole
         });
       }
     });

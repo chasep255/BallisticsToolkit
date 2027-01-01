@@ -12,9 +12,10 @@ import
 from './WindSock.js';
 import
 {
-  TargetRackFactory
+  keepOut,
+  rackBoxes
 }
-from './TargetRack.js';
+from './Obstacles.js';
 import
 {
   Config
@@ -25,10 +26,24 @@ import
   weather
 }
 from './Environment.js';
+import
+{
+  ChunkFactory,
+  cutPart,
+  ownersOf
+}
+from './Chunks.js';
+import
+{
+  DustCloudFactory
+}
+from './DustCloud.js';
 
 const LOG_PREFIX = '[Boar]';
 const FUR_RANGE = 450; // m, hogs past this are drawn without their bristles
 const HALF_WIDTH = 0.14; // m, how high the middle of one lying on its side is off the ground
+const BACK_HEIGHT = 0.8; // m
+const GRAVITY = 9.81;
 // Coats, as shares of the color in the model. Most are dark, a few are reddish.
 const COATS = [
   [0.72, 0.74, 0.80],
@@ -36,6 +51,17 @@ const COATS = [
   [1.25, 1.12, 1],
   [1.9, 1.32, 0.95]
 ];
+
+const HIDE = new THREE.Color(0.03, 0.022, 0.018);
+
+// What it comes apart into, and the bone each part hangs on
+const LEGS = ['frontL', 'frontR', 'backL', 'backR'];
+const PARTS = {
+  head: 'head',
+  chest: 'body',
+  rump: 'body',
+  ...Object.fromEntries(LEGS.map(leg => [leg, `${leg}Upper`]))
+};
 
 const _matrix = new THREE.Matrix4(),
   _position = new THREE.Vector3(),
@@ -125,7 +151,8 @@ export class Boar
           handle: this.impactDetector.addMeshFromGeometry(geometry,
           {
             type: 'boar',
-            boarObjectId: this.objectId
+            boarObjectId: this.objectId,
+            bone: shell.bone
           })
         };
         if (debugMode)
@@ -144,6 +171,9 @@ export class Boar
       }
     }
 
+    this.bones = Object.fromEntries(this.near.skeleton.bones.map(bone => [bone.name, bone]));
+    this.recover();
+
     // Set up animation mixer if model has animations
     this.mixer = null;
     this.action = null;
@@ -151,7 +181,8 @@ export class Boar
     {
       this.mixer = new THREE.AnimationMixer(this.boarGroup);
 
-      this.action = this.mixer.clipAction(THREE.AnimationClip.findByName(model.animations, 'walk'));
+      this.actions = {};
+      for (const name of ['walk', 'run', 'down']) this.actions[name] = this.mixer.clipAction(THREE.AnimationClip.findByName(model.animations, name));
       this.startWalking();
     }
 
@@ -170,7 +201,7 @@ export class Boar
     // Death state
     this.isDead = false;
     this.deathProgress = 0; // 0 to 1, controls roll animation
-    this.deathDuration = 0.5; // seconds to complete death roll
+    this.deathDuration = 0.5; // seconds to complete death roll, set by die()
     this.deathRotationStart = 0; // Y rotation when death started
     this.deathRollDirection = 1; // Will be set randomly when die() is called
     this.fadeOutProgress = 0; // 0 to 1, controls fade-out after death
@@ -184,12 +215,215 @@ export class Boar
     this.randomWalk = config.randomWalk !== undefined ? config.randomWalk : true;
   }
 
-  /** Walk at a pace that keeps the hooves still on the ground. The clip is made for a hog of size 1 at walkingSpeed. */
+  /** Unhurt, as a new one is */
+  recover()
+  {
+    this.health = 0.8 + 0.35 * Math.random();
+    this.bolting = 0; // Seconds left of running from a hit
+    this.collapseIn = null; // Seconds until a bad wound brings it down
+    this.slide = new THREE.Vector3(); // m/s, carried along by the bullet
+    this.lift = 0; // m/s, thrown up by it
+    this.turns = 0; // Times it goes over in the air
+    this.boarGroup.visible = true;
+    this.bleeding = []; // Stumps
+    for (const name in PARTS) this.bones[PARTS[name]].scale.setScalar(1);
+  }
+
+  /**
+   * A bullet strikes. A good hit drops it, a poor one sends it running, and it may not get far.
+   * @param {string} bone - Which part it hit
+   * @param {THREE.Vector3} point - Where, in the world
+   * @param {THREE.Vector3} velocity - Of the bullet, m/s
+   * @param {Object} strike - From strikeOf()
+   * @returns {number} Energy the bullet leaves in it, J
+   */
+  hit(bone, point, velocity, strike)
+  {
+    if (this.isDead) return 0;
+    const direction = velocity.clone().normalize();
+    const energy = strike.energy;
+    if (bone === 'head') this.health -= energy > this.config.headEnergy ? 9 : 0.5;
+    else
+    {
+      // Heart and lungs are in the front half, behind the shoulders. Farther back is slower, and a leg slower still.
+      const body = bone === 'body',
+        shoulder = /^front.Upper$/.test(bone),
+        ham = /^back.Upper$/.test(bone);
+      const vital = shoulder || (body && this.boarGroup.worldToLocal(point.clone()).z > 0);
+      this.health -= (energy / this.config.bodyEnergy) ** 0.8 * (vital ? 1 : body ? 0.6 : ham ? 0.45 : 0.25);
+    }
+    // As with the zombies: now and then a rifle blows it apart, and a big one nearly always does
+    const limb = bone === 'head' || bone.startsWith('ear') ? 'head' : LEGS.find(leg => bone.startsWith(leg));
+    const chance = energy < 800 ? 0 : THREE.MathUtils.clamp(0.12 + (energy - 2000) / 11000, 0.05, 0.95);
+    const apart = Math.random() < chance * (limb === 'head' ? 0.6 : limb ? 0.3 : 1);
+    if (!apart)
+    {
+      if (limb && energy > this.config.partEnergy) this.tear(limb, point, direction, strike);
+      else if (!limb && energy > 1200 && Math.random() < Math.min(0.8, 0.15 + energy / 9000))
+      {
+        // A leg goes with it, from the end that was hit
+        const front = this.boarGroup.worldToLocal(point.clone()).z > 0;
+        this.tear((front ? 'front' : 'back') + (Math.random() < 0.5 ? 'L' : 'R'), point, direction, strike);
+      }
+    }
+    if (apart) this.health = 0;
+    if (this.health <= 0)
+    {
+      this.die(direction, strike);
+      if (apart) this.blowApart(point, direction, strike);
+    }
+    else
+    {
+      this.bolt();
+      if (this.health < 0.5) this.collapseIn ??= 2 + 5 * Math.random();
+      this.setPace();
+    }
+    return 900 + 0.4 * energy;
+  }
+
+  /** A leg or the head comes off, and the stump bleeds for a while. It does not live through that. */
+  tear(limb, point, direction, strike)
+  {
+    this.throwPart(limb, point, direction, strike);
+    this.bones[PARTS[limb]].scale.setScalar(1e-4);
+    this.bleeding.push(
+    {
+      bone: this.bones[PARTS[limb]],
+      left: limb === 'head' ? 3 : 2.2,
+      wait: 0
+    });
+    this.health = 0;
+  }
+
+  /** Blood pumps out of the stumps */
+  bleed(dt)
+  {
+    if (!this.bleeding.length) return;
+    const middle = this.boarGroup.localToWorld(_scale.set(0, 0.5, 0));
+    for (const stump of this.bleeding)
+    {
+      stump.left -= dt;
+      stump.wait -= dt;
+      if (stump.wait > 0) continue;
+      stump.wait = 0.03;
+      const beat = 0.35 + 0.65 * Math.max(0, Math.sin(stump.left * 14));
+      _position.setFromMatrixPosition(stump.bone.matrixWorld);
+      const out = _position.clone().sub(middle).normalize().multiplyScalar(6 * beat * Math.min(1, stump.left));
+      for (let i = 0; i < 2; i++)
+      {
+        const drop = out.clone();
+        for (const axis of ['x', 'y', 'z']) drop[axis] += 1.6 * (Math.random() - 0.5);
+        ChunkFactory.drip(_position, drop, 0.03);
+      }
+    }
+    this.bleeding = this.bleeding.filter(stump => stump.left > 0);
+  }
+
+  /** One part of it flies off from where it is now */
+  throwPart(name, point, direction, strike)
+  {
+    const bone = PARTS[name];
+    this.boarGroup.updateMatrixWorld(true);
+    const skeleton = this.near.skeleton,
+      k = skeleton.bones.indexOf(this.bones[bone]);
+    _matrix.multiplyMatrices(this.bones[bone].matrixWorld, skeleton.boneInverses[k]);
+    const part = BoarFactory.parts[name];
+    const out = part.center.clone().applyMatrix4(_matrix).sub(point).normalize();
+    const force = 0.4 + 0.6 * strike.size;
+    const velocity = direction.clone().multiplyScalar((0.8 + 2 * Math.random()) * force).addScaledVector(out, (1.2 + 2.6 * Math.random()) * force);
+    velocity.y += (1 + 2.6 * Math.random()) * force;
+    const material = BoarFactory.createMaterial();
+    material.color.copy(this.material.color);
+    ChunkFactory.throwPart(part, _matrix, material, velocity);
+  }
+
+  /** All of it at once */
+  blowApart(point, direction, strike)
+  {
+    for (const name in PARTS) this.throwPart(name, point, direction, strike);
+    for (const [at, size] of [[point, 2.2], [new THREE.Vector3(0, 0.5, 0.3), 1.7], [new THREE.Vector3(0, 0.5, -0.3), 1.7]])
+    {
+      DustCloudFactory.create(
+      {
+        position: at === point ? point : this.boarGroup.localToWorld(at),
+        color: Config.HIT_MIST_CONFIG.color,
+        kind: 'gore',
+        size: Math.min(3.2, size * strike.size),
+        amount: strike.size,
+        normal: direction
+      });
+    }
+    ChunkFactory.burst(this.boarGroup.localToWorld(new THREE.Vector3(0, 0.5, 0)), direction,
+    {
+      count: Math.round(14 + 8 * strike.size),
+      size: 0.06,
+      speed: 3 + 2.5 * strike.size,
+      coat: HIDE
+    });
+    this.lift = this.turns = 0;
+    this.boarGroup.visible = false;
+  }
+
+  /** Hurt and angry: off at a run on a new line, well away from the one it was on */
+  bolt()
+  {
+    this.bolting = 8 + 6 * Math.random();
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const path = BoarFactory.generateRandomPath(
+    {
+      startPos:
+      {
+        x: this.position.x,
+        z: this.position.z
+      },
+      minLength: 25,
+      maxLength: 60,
+      // generateRandomPath counts angles from +x toward +z
+      toward: Math.PI / 2 - this.facingAngle + side * (0.9 + 0.9 * Math.random()),
+      spread: 0.6
+    });
+    if (!path) return;
+    this.path = path;
+    this.currentWaypointIndex = 1;
+    this.targetWaypoint = path[1];
+  }
+
+  /** How fast it goes now, m/s */
+  pace()
+  {
+    return this.bolting > 0 ? this.config.runningSpeed * this.size * 0.9 : this.speed;
+  }
+
+  /** Walk or run, with the legs in step with the ground. Each clip is made for a hog of size 1 at its own speed. */
+  setPace()
+  {
+    if (!this.mixer) return;
+    const running = this.bolting > 0;
+    const made = running ? this.config.runningSpeed : this.config.walkingSpeed;
+    this.play(running ? 'run' : 'walk', 0.25).setEffectiveTimeScale(this.pace() / (made * this.size));
+  }
+
+  /** Go over to another clip */
+  play(name, seconds)
+  {
+    const next = this.actions[name];
+    if (next !== this.action)
+    {
+      next.reset().play();
+      next.crossFadeFrom(this.action, seconds, false);
+      this.action = next;
+    }
+    return next;
+  }
+
+  /** Start over at a walk */
   startWalking()
   {
+    this.mixer.stopAllAction();
+    this.action = this.actions.walk;
     this.action.reset();
     this.action.time = Math.random() * this.action.getClip().duration; // Out of step with the others
-    this.action.setEffectiveTimeScale(this.speed / (this.config.walkingSpeed * this.size));
+    this.setPace();
     this.action.play();
   }
 
@@ -218,22 +452,37 @@ export class Boar
 
   /**
    * Kill the boar - stop walking and play death animation
+   * @param {THREE.Vector3} [direction] - Way the bullet was going, if one dropped it on the spot
+   * @param {Object} [strike] - From strikeOf()
    */
-  die()
+  die(direction = null, strike = null)
   {
     if (this.isDead) return;
+    this.setHittable(false); // Later shots go over it
 
     this.isDead = true;
     this.state = 'dead';
     this.deathProgress = 0;
     this.deathRotationStart = this.boarGroup.rotation.y;
     this.deathRollDirection = Math.random() > 0.5 ? 1 : -1; // Random left or right roll
-
-    // Stop walking animation
-    if (this.action)
+    this.deathDuration = 0.7;
+    if (strike)
     {
-      this.action.fadeOut(0.2);
+      // A heavy bullet drops it faster and takes it along a little
+      this.deathDuration = Math.min(0.75, Math.max(0.4, 0.6 / strike.size));
+      this.slide.set(direction.x, 0, direction.z).multiplyScalar(strike.momentum / 40); // Some 80 kg, and a little for show
+      if (strike.size > 1.15)
+      {
+        // And a lot for show: the big ones throw it, and the biggest send it over and over
+        this.lift = 4.6 * (strike.size - 1) * (0.85 + 0.3 * Math.random());
+        this.slide.multiplyScalar(2.2);
+        this.deathDuration = Math.max(this.deathDuration, 2 * this.lift / GRAVITY);
+        this.turns = this.lift > 6 ? 2 : this.lift > 3 ? 1 : 0;
+      }
     }
+
+    // Legs go loose
+    if (this.mixer) this.play('down', this.deathDuration * 0.8);
   }
 
   /**
@@ -298,6 +547,7 @@ export class Boar
     // Reset opacity to 0 (will fade in)
     this.material.opacity = 0;
 
+    this.recover();
     this.setHittable(true);
     if (this.action) this.startWalking();
 
@@ -341,20 +591,40 @@ export class Boar
     // Handle death animation
     if (this.isDead)
     {
+      this.bleed(dt);
       // Death roll animation
       if (this.deathProgress < 1)
       {
         this.deathProgress += dt / this.deathDuration;
         if (this.deathProgress > 1) this.deathProgress = 1;
 
-        // Ease-out for smooth roll
-        const t = 1 - Math.pow(1 - this.deathProgress, 2);
+        // Topples slowly at first, then faster. In the air it turns evenly.
+        const flying = this.lift > 0;
+        const t = flying ? this.deathProgress : Math.pow(this.deathProgress, 1.8);
+        const roll = t * (Math.PI / 2 + 2 * Math.PI * this.turns);
 
         // Roll onto side (rotate around Z axis by 90 degrees, random direction)
-        this.boarGroup.rotation.z = t * (Math.PI / 2) * this.deathRollDirection;
+        this.boarGroup.rotation.z = roll * this.deathRollDirection;
 
-        // The roll is about the feet, so lift it by half its width to lie on the ground and not in it
-        this.boarGroup.position.y = BoarFactory.groundAt(this.boarGroup.position.x, this.boarGroup.position.z) + Math.sin(t * Math.PI / 2) * HALF_WIDTH * this.size;
+        const at = this.boarGroup.position;
+        at.addScaledVector(this.slide, dt * (flying ? 1 : 1 - t));
+        keepOut(at, BoarFactory.boxes);
+
+        // The roll is about the feet, so lift it until no part of it is in the ground
+        const room = HALF_WIDTH * Math.abs(Math.sin(roll)) + BACK_HEIGHT * Math.max(0, -Math.cos(roll));
+        const air = this.deathProgress * this.deathDuration;
+        at.y = BoarFactory.groundAt(at.x, at.z) + room * this.size + Math.max(0, this.lift * air - GRAVITY / 2 * air * air);
+        if (flying && this.deathProgress < 1 && Math.random() < 20 * dt) ChunkFactory.drip(at, _position.copy(this.slide), 0.03);
+        if (this.lift > 2.5 && this.deathProgress >= 1)
+        {
+          DustCloudFactory.create(
+          {
+            position: at.clone(),
+            color: Config.GROUND_DUST_CONFIG.color,
+            kind: 'dirt',
+            size: Math.min(1.6, this.lift / 4)
+          });
+        }
 
         // Update collider during death animation
         this.updateColliderTransform();
@@ -374,6 +644,20 @@ export class Boar
         }
       }
       return; // Don't process movement when dead
+    }
+
+    if (this.bolting > 0)
+    {
+      this.bolting -= dt;
+      if (this.bolting <= 0)
+      {
+        this.setPace();
+      }
+    }
+    if (this.collapseIn !== null && (this.collapseIn -= dt) <= 0)
+    {
+      this.die();
+      return;
     }
 
     // Skip movement for debug boars (they're static)
@@ -466,7 +750,7 @@ export class Boar
       while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
 
       // Limit turn rate
-      const maxTurn = this.turnSpeed * dt;
+      const maxTurn = this.turnSpeed * (this.bolting > 0 ? 2 : 1) * dt;
       if (Math.abs(angleDiff) <= maxTurn)
       {
         this.facingAngle = targetAngle;
@@ -486,8 +770,9 @@ export class Boar
         0,
         Math.cos(this.facingAngle)
       );
-      const moveDistance = this.speed * dt;
+      const moveDistance = this.pace() * dt;
       this.position.addScaledVector(moveDir, moveDistance);
+      keepOut(this.position, BoarFactory.boxes); // At a run it cannot always turn in time
 
       // Update boar group position and rotation
       this.boarGroup.position.set(this.position.x, BoarFactory.groundAt(this.position.x, this.position.z), this.position.z);
@@ -558,6 +843,9 @@ export class BoarFactory
   /** @type {Boar[]} */
   static boars = [];
 
+  /** Racks and berms to keep off, see rackBoxes() */
+  static boxes = [];
+
   /** @type {THREE.Scene|null} */
   static scene = null;
 
@@ -572,6 +860,13 @@ export class BoarFactory
 
   /** @type {Object|null} Landscape uniforms, for the sun and clouds */
   static uniforms = null;
+
+  /**
+   * Parts that fly off, cut from the model: name -> {geometry, center, low}
+   * @type {Object}
+   */
+  static parts = {};
+  static spare = null;
 
   /** @type {Array<{node: string, bone: string, geometry: THREE.BufferGeometry}>} What bullets hit, one piece per bone */
   static shells = [];
@@ -598,6 +893,7 @@ export class BoarFactory
     }
 
     BoarFactory.scene = scene;
+    BoarFactory.boxes = rackBoxes(0.7);
     BoarFactory.config = config;
     BoarFactory.model = preloadedModel;
     BoarFactory.impactDetector = impactDetector;
@@ -608,6 +904,22 @@ export class BoarFactory
       bone: node.name.slice(4),
       geometry: node.geometry
     }));
+
+    const skin = preloadedModel.scene.getObjectByName('near'),
+      owners = ownersOf(skin),
+      names = skin.skeleton.bones.map(bone => bone.name),
+      z = skin.geometry.attributes.position;
+    const partOf = (i) =>
+    {
+      const name = names[owners[i]];
+      if (/^(head|ear)/.test(name)) return 'head';
+      return LEGS.find(leg => name.startsWith(leg)) ?? (name === 'body' && z.getZ(i) >= 0.02 ? 'chest' : 'rump');
+    };
+    BoarFactory.parts = Object.fromEntries(Object.keys(PARTS).map(part => [part, cutPart(skin.geometry, partOf, part)]));
+    // Never seen, but it has the shader for loose parts made along with the others
+    BoarFactory.spare = new THREE.Mesh(BoarFactory.parts.head.geometry, BoarFactory.createMaterial());
+    BoarFactory.spare.visible = false;
+    scene.add(BoarFactory.spare);
 
     console.log(`${LOG_PREFIX} Factory initialized`);
   }
@@ -634,7 +946,7 @@ export class BoarFactory
         // Light gets through the hair around the outline
         float edge = 1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition)));
         diffuseColor.rgb *= 1.0 + 0.5 * hair * edge * edge * edge;
-        rough = mix(0.24, 0.78, hair);`,
+        rough = mix(0.34, 0.78, hair);`,
       extend: (shader) =>
       {
         shader.vertexShader = shader.vertexShader
@@ -735,7 +1047,7 @@ export class BoarFactory
   }
 
   /**
-   * Generate a random path that avoids obstacles (flag poles and target racks)
+   * Generate a random path that avoids obstacles (flag poles, target racks and berms)
    * @param {Object} options - Configuration options
    * @param {{x: number, z: number}} options.startPos - Optional starting position. If not provided, generates random within bounds
    * @param {number} options.maxLength - Maximum ray length in meters (default: 100)
@@ -747,8 +1059,11 @@ export class BoarFactory
     const
     {
       startPos = null,
+        minLength = 10,
         maxLength = 100,
-        maxRetries = 100
+        maxRetries = 100,
+        toward = null, // Angle to head at, if it matters
+        spread = Math.PI // How far off that it may be. Grows while nothing is clear.
     } = options;
 
     // Get landscape bounds
@@ -764,13 +1079,10 @@ export class BoarFactory
     const maxZ = -boarConfig.minRange; // Closest spawn point (100 yards)
 
     // Padding values (meters) - keep small to allow paths through tight spaces
-    const boarPadding = 1.0; // Padding for boar width
-    const bermPadding = 2.0; // Padding for berms behind targets
     const polePadding = 0.5; // Padding around flag poles
 
     // Get obstacles - marker poles (only the active factory is populated)
     const flags = [...WindFlagFactory.getAll(), ...WindSockFactory.getAll()];
-    const racks = TargetRackFactory.getAll();
 
     // Helper function to check if ray intersects a circle (pole)
     const rayIntersectsCircle = (startX, startZ, endX, endZ, centerX, centerZ, radius) =>
@@ -807,12 +1119,6 @@ export class BoarFactory
     // Helper function to check if ray intersects a rectangle (target rack)
     const rayIntersectsRect = (startX, startZ, endX, endZ, rectMinX, rectMinZ, rectMaxX, rectMaxZ) =>
     {
-      // Expand rectangle by padding
-      const paddedMinX = rectMinX - boarPadding - bermPadding;
-      const paddedMinZ = rectMinZ - boarPadding - bermPadding;
-      const paddedMaxX = rectMaxX + boarPadding + bermPadding;
-      const paddedMaxZ = rectMaxZ + boarPadding + bermPadding;
-
       // Check if ray segment intersects expanded rectangle
       // Using Liang-Barsky line clipping algorithm
       let t0 = 0;
@@ -821,7 +1127,7 @@ export class BoarFactory
       const dz = endZ - startZ;
 
       const p = [-dx, dx, -dz, dz];
-      const q = [startX - paddedMinX, paddedMaxX - startX, startZ - paddedMinZ, paddedMaxZ - startZ];
+      const q = [startX - rectMinX, rectMaxX - startX, startZ - rectMinZ, rectMaxZ - startZ];
 
       for (let i = 0; i < 4; i++)
       {
@@ -876,15 +1182,10 @@ export class BoarFactory
         }
       }
 
-      // Check target racks
-      for (const rack of racks)
+      // Check target racks and the berms behind them
+      for (const box of BoarFactory.boxes)
       {
-        const rectMinX = Math.min(rack.bottomLeft.x, rack.topRight.x);
-        const rectMaxX = Math.max(rack.bottomLeft.x, rack.topRight.x);
-        const rectMinZ = Math.min(rack.bottomLeft.z, rack.topRight.z);
-        const rectMaxZ = Math.max(rack.bottomLeft.z, rack.topRight.z);
-
-        if (rayIntersectsRect(startX, startZ, endX, endZ, rectMinX, rectMinZ, rectMaxX, rectMaxZ))
+        if (rayIntersectsRect(startX, startZ, endX, endZ, box.x0, box.z0, box.x1, box.z1))
         {
           return false;
         }
@@ -900,13 +1201,9 @@ export class BoarFactory
       let startX, startZ;
       if (startPos)
       {
-        startX = startPos.x;
-        startZ = startPos.z;
-        if (!isInBounds(startX, startZ))
-        {
-          console.warn(`${LOG_PREFIX} Provided start position is out of bounds`);
-          return null;
-        }
+        // A wide turn can carry it a little over the line
+        startX = Math.min(maxX, Math.max(minX, startPos.x));
+        startZ = Math.min(maxZ, Math.max(minZ, startPos.z));
       }
       else
       {
@@ -915,10 +1212,10 @@ export class BoarFactory
         startZ = minZ + Math.random() * (maxZ - minZ);
       }
 
-      // Random angle (0 to 2π)
-      const angle = Math.random() * Math.PI * 2;
-      // Random length (10 to maxLength) - minimum 10m to ensure some movement
-      const length = 10 + Math.random() * (maxLength - 10);
+      // Random angle, all round or about the one asked for
+      const angle = toward === null ? Math.random() * Math.PI * 2 : toward + (Math.random() * 2 - 1) * Math.min(Math.PI, spread + attempt * 0.05);
+      // Random length - minimum 10m to ensure some movement
+      const length = minLength + Math.random() * (maxLength - minLength);
 
       // Calculate end point
       const endX = startX + Math.cos(angle) * length;
@@ -953,6 +1250,11 @@ export class BoarFactory
       boar.dispose();
     }
     BoarFactory.boars = [];
+    BoarFactory.spare?.removeFromParent();
+    BoarFactory.spare?.material.dispose();
+    BoarFactory.spare = null;
+    Object.values(BoarFactory.parts).forEach(part => part.geometry.dispose());
+    BoarFactory.parts = {};
     BoarFactory.model = null;
     BoarFactory.shells = [];
     BoarFactory.uniforms = null;

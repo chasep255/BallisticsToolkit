@@ -19,6 +19,11 @@ import
   DustCloudFactory
 }
 from './DustCloud.js';
+import
+{
+  STUFF
+}
+from './Impact.js';
 
 /**
  * What wind flags and wind socks have in common: the pole, the cloth material,
@@ -210,9 +215,16 @@ export function registerPoles(impactDetector, mesh, bases, height, thickness, na
     return impactDetector.addMeshFromGeometry(geometry,
     {
       name: `${name}_${i}`,
-      soundName: 'ricochet',
+      soundName: 'tube',
+      stuff: STUFF.steel,
+      deep: thickness,
+      bar:
+      {
+        axis: new THREE.Vector3(0, 1, 0),
+        middle: new THREE.Vector3(base.x, base.y + height / 2, base.z)
+      },
       mesh,
-      onImpact: (impactPosition, normal) =>
+      onImpact: (impactPosition, normal, velocity, strike) =>
       {
         const dust = Config.METAL_FRAME_DUST_CONFIG;
         DustCloudFactory.create(
@@ -220,7 +232,8 @@ export function registerPoles(impactDetector, mesh, bases, height, thickness, na
           position: new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z),
           color: dust.color,
           kind: dust.kind,
-          size: dust.size,
+          size: dust.size * strike.size,
+          amount: strike.size,
           normal
         });
       }
@@ -228,6 +241,71 @@ export function registerPoles(impactDetector, mesh, bases, height, thickness, na
   });
   pole.dispose();
   return handles;
+}
+
+const ray = new THREE.Ray(),
+  corners = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()],
+  nearest = new THREE.Vector3();
+
+/**
+ * Where a bullet goes through cloth, if it does
+ * @param {THREE.Mesh} mesh - Holds all the cloth
+ * @param {Array} markers - {center, firstVertex, columns, rows, cloth: {now, before}} each
+ * @param {number} reach - Farthest any cloth is from its center, meters
+ * @param {THREE.Vector3} from
+ * @param {THREE.Vector3} to
+ * @returns {Object|null} {point, normal, share (of the way), marker}
+ */
+export function findCloth(mesh, markers, reach, from, to)
+{
+  const positions = mesh.geometry.attributes.position;
+  ray.origin.copy(from);
+  ray.direction.subVectors(to, from);
+  const length = ray.direction.length();
+  if (length < 1e-6) return null;
+  ray.direction.divideScalar(length);
+  let found = null;
+  for (const marker of markers)
+  {
+    const along = Math.min(Math.max(nearest.subVectors(marker.center, from).dot(ray.direction), 0), length);
+    if (nearest.copy(from).addScaledVector(ray.direction, along).distanceTo(marker.center) > reach) continue;
+    const { firstVertex, columns, rows } = marker;
+    for (let i = 0; i < columns - 1; i++)
+      for (let j = 0; j < rows - 1; j++)
+        for (let half = 0; half < 2; half++)
+        {
+          const a = firstVertex + i * rows + j;
+          const at = half ? [a + 1, a + rows, a + rows + 1] : [a, a + rows, a + 1];
+          at.forEach((v, k) => corners[k].fromBufferAttribute(positions, v));
+          const point = ray.intersectTriangle(...corners, false, nearest);
+          if (!point) continue;
+          const share = point.distanceTo(from) / length;
+          if (share > 1 || (found && share >= found.share)) continue;
+          const normal = corners[1].sub(corners[0]).cross(corners[2].sub(corners[0])).normalize();
+          if (normal.dot(ray.direction) > 0) normal.negate();
+          found = {
+            point: point.clone(),
+            normal: normal.clone(),
+            share,
+            marker
+          };
+        }
+  }
+  return found;
+}
+
+/** The tug a bullet gives the cloth on its way through */
+export function tugCloth({ point, marker }, way)
+{
+  const { now, before } = marker.cloth;
+  for (let i = 0; i < now.length; i += 3)
+  {
+    const gap = Math.hypot(marker.center.x + now[i] - point.x, marker.center.y + now[i + 1] - point.y, marker.center.z + now[i + 2] - point.z);
+    const pull = 1.5 * STEP * Math.exp(-((gap / 0.12) ** 2)); // m in one step
+    before[i] -= way.x * pull;
+    before[i + 1] -= way.y * pull;
+    before[i + 2] -= way.z * pull;
+  }
 }
 
 /** Remove a marker mesh and everything it owns */

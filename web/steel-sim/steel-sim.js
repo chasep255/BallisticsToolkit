@@ -28,6 +28,13 @@ import
 from './ReactiveTargets.js';
 import
 {
+  ShardFactory,
+  SlugFactory
+}
+from './LooseSteel.js';
+import
+{
+  bermRise,
   bermShape
 }
 from './Terrain.js';
@@ -83,6 +90,11 @@ import
 from './Zombie.js';
 import
 {
+  ChunkFactory
+}
+from './Chunks.js';
+import
+{
   HUD
 }
 from './HUD.js';
@@ -124,6 +136,26 @@ import
   Trace
 }
 from './Trace.js';
+import
+{
+  tugCloth
+}
+from './WindMarkers.js';
+import
+{
+  STUFF,
+  bounceOff,
+  glance,
+  pierce,
+  punchOf,
+  roundNormal,
+  reportOf,
+  splatters,
+  strikeOf,
+  throughPlate,
+  upsetBc
+}
+from './Impact.js';
 import
 {
   QualityManager
@@ -239,6 +271,9 @@ async function initializeResources()
 
 // Settings that decide how the bullet flies and where the rifle is zeroed
 const FLIGHT_KEYS = ['mv_mps', 'bc', 'dragFunction', 'diameter_m', 'weight_kg', 'length_m', 'twist_mPerTurn', 'zeroDistance_m', 'scopeHeight_m'];
+const HOG_HIDE = new THREE.Color(0.03, 0.022, 0.018),
+  DOG_HIDE = new THREE.Color(0.30, 0.19, 0.10);
+
 const SETTING_KEYS = [...FLIGHT_KEYS, 'mvSd_mps', 'rifleAccuracy_rad', 'windPreset', 'windMarker', 'scopeType', 'recoilPreset', 'graphics',
   'hogsEnabled', 'prairieDogsEnabled', 'zombiesEnabled', 'opticalEffectsEnabled', 'rangeFinderEnabled', 'bdcEnabled', 'flyWithBulletEnabled'
 ];
@@ -454,6 +489,9 @@ class SteelSimulator
 
     // Clean up factories
     ShotFactory.deleteAll();
+    ShardFactory.deleteAll();
+    ChunkFactory.deleteAll();
+    SlugFactory.deleteAll(); // First: they are drawn with the plates' materials
     SteelTargetFactory.deleteAll();
     ReactiveTargetFactory.deleteAll();
     TargetRackFactory.deleteAll();
@@ -815,6 +853,13 @@ class SteelSimulator
 
     // Wheels, hinges and the plates on them
     ReactiveTargetFactory.initialize(this.scene, this.landscape.uniforms);
+
+    // Steel that comes off lands on the ground or a berm
+    this.berms = Config.TARGET_RACKS_CONFIG.map(bermShape).filter(Boolean);
+    ShardFactory.init(this.scene, (x, z) => this.surfaceAt(x, z));
+    SlugFactory.init(this.scene, (x, z) => this.surfaceAt(x, z));
+    ChunkFactory.init(this.scene, (x, z) => this.surfaceAt(x, z));
+    PrairieDogFactory.surface = (x, z) => this.surfaceAt(x, z);
 
     // Each rack casts its own shadow
     TargetRackFactory.getAll().forEach(rack => this.landscape.shadows.addRack(rack));
@@ -1216,7 +1261,7 @@ class SteelSimulator
         {
           target: target,
           soundName: 'steel',
-          onImpact: (impactPosition, normal, velocity, scene, windGenerator) =>
+          onImpact: (impactPosition, normal, velocity, strike) =>
           {
             const pos = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
             DustCloudFactory.create(
@@ -1224,7 +1269,8 @@ class SteelSimulator
               position: pos,
               color: Config.METAL_DUST_CONFIG.color,
               kind: Config.METAL_DUST_CONFIG.kind,
-              size: Config.METAL_DUST_CONFIG.size,
+              size: Config.METAL_DUST_CONFIG.size * strike.size,
+              amount: strike.size * (strike.flattens ? 0.25 : 1), // Only paint and a little lead
               // The side the bullet came from
               normal: new THREE.Vector3(normal.x, normal.y, normal.z).multiplyScalar(normal.x * velocity.x + normal.y * velocity.y + normal.z * velocity.z > 0 ? -1 : 1),
               paint: target.paint
@@ -1234,6 +1280,16 @@ class SteelSimulator
         }
       );
     }
+
+    // And the chains they hang from
+    SteelTargetFactory.registerChains(this.impactDetector, (impactPosition, normal, velocity, strike) => DustCloudFactory.create(
+    {
+      ...Config.METAL_FRAME_DUST_CONFIG,
+      position: new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z),
+      size: Config.METAL_FRAME_DUST_CONFIG.size * strike.size,
+      amount: strike.size,
+      normal: velocity.clone().negate()
+    }));
 
     // Merge all berms into a single mesh and register for impact detection
     BermFactory.setRockShare(this.quality.level.rocks);
@@ -2030,7 +2086,7 @@ class SteelSimulator
     // Play shot sound immediately
     if (this.audioManager)
     {
-      this.audioManager.playSound('long_shot');
+      this.audioManager.playShot(reportOf(this.rifleZero.bulletParams, this.mv_mps));
     }
     const crack = this.audioManager?.playCrack() ?? null;
 
@@ -2253,13 +2309,15 @@ class SteelSimulator
   // ===== DUST CLOUD EFFECTS =====
 
   /** Dirt thrown up where a bullet meets the ground */
-  createGroundImpact(position, direction)
+  createGroundImpact(position, direction, strike)
   {
     const normal = this.landscape.terrain.normalAt(position.x, position.z);
     DustCloudFactory.create(
     {
       position,
       ...Config.GROUND_DUST_CONFIG,
+      size: Config.GROUND_DUST_CONFIG.size * strike.size,
+      amount: strike.size,
       normal
     });
     ImpactMarkFactory.create(
@@ -2267,7 +2325,8 @@ class SteelSimulator
       kind: 'ground',
       position,
       normal,
-      up: direction
+      up: direction,
+      size: strike.size
     });
   }
 
@@ -2277,7 +2336,29 @@ class SteelSimulator
   endCrack(shot, time, position)
   {
     const distance = Math.hypot(position.x, position.y - Config.SHOOTER_HEIGHT, position.z);
-    this.audioManager?.endCrack(shot.crack, time + distance / this.rifleZero.atmosphere.getSpeedOfSound());
+    if (shot.crack) this.audioManager?.endCrack(shot.crack, shot.began + time + distance / this.rifleZero.atmosphere.getSpeedOfSound());
+  }
+
+  /**
+   * A bullet that has slowed below the speed of sound makes no more crack. What it made until then is
+   * still on its way back, so the sound goes on for as long as that takes, then its echoes die off.
+   */
+  endSubsonicCracks()
+  {
+    for (const shot of ShotFactory.getShots())
+    {
+      if (!shot.subsonic || !shot.crack) continue;
+      const
+      {
+        time,
+        x,
+        y,
+        z
+      } = shot.subsonic;
+      const heard = shot.began + time + Math.hypot(x, y - Config.SHOOTER_HEIGHT, z) / shot.speedOfSound;
+      // A short supersonic stretch stirs up few echoes
+      this.audioManager?.endCrack(shot.crack, heard, Math.min(1.1, 0.25 + 0.6 * (shot.began + time)));
+    }
   }
 
   /** Fly one bullet the length of the range and have its crack worked out in the background */
@@ -2323,6 +2404,11 @@ class SteelSimulator
       for (let k = 0; k < columns; k++) heights[r * columns + k] = terrain.heightAt(x + k * step, z - r * step);
     this.audioManager.prepareCrack(
     {
+      bullet:
+      {
+        diameter: this.diameter_m,
+        length: this.length_m
+      },
       path: new Float32Array(path),
       land:
       {
@@ -2383,9 +2469,7 @@ class SteelSimulator
 
   checkBulletTargetCollisions()
   {
-    const shots = ShotFactory.getShots();
-
-    for (const shot of shots)
+    for (const shot of [...ShotFactory.getShots()]) // What goes through a body joins the list
     {
       // Get the time range since last check
       const timeRange = shot.getCollisionCheckTimeRange();
@@ -2398,6 +2482,14 @@ class SteelSimulator
       shot.groundTime = this.findGroundImpactTime(trajectory, timeRange.t0, timeRange.t1);
       const impact = this.impactDetector.findFirstImpact(trajectory, timeRange.t0 - 0.001, timeRange.t1 + 0.001);
 
+      const first = Math.min(shot.groundTime ?? Infinity, impact?.time ?? Infinity);
+      const cloth = this.findClothImpact(trajectory, timeRange.t0, Math.min(timeRange.t1, first));
+      if (cloth)
+      {
+        this.passCloth(shot, cloth.time, cloth, cloth.velocity);
+        continue;
+      }
+
       // If we hit something before the ground got in the way, handle it
       if (impact && impact.userData && (shot.groundTime === null || impact.time <= shot.groundTime))
       {
@@ -2409,210 +2501,125 @@ class SteelSimulator
 
         const impactBullet = impactPoint.getState();
         const impactPosition = impactBullet.getPosition();
+        const at = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
+        const impactVelocity = impactBullet.getVelocity();
+        const velocity = new THREE.Vector3(impactVelocity.x, impactVelocity.y, impactVelocity.z);
+        impactVelocity.delete();
+        const strike = strikeOf(shot.bulletParams, velocity.length());
+        let absorbed = Infinity; // J the bullet leaves in what it hit
+        let through = null, // What comes out behind a plate
+          snapped = false; // A chain was cut
+
+        const normalVec = new THREE.Vector3(impact.normal.x, impact.normal.y, impact.normal.z);
 
         // If userData has a target, apply impact
         if (userData.target)
         {
-          userData.target.hit(impactBullet);
-
-          // Update HUD with hit status
-          if (this.hud)
+          strike.way = velocity.clone().normalize();
+          strike.punch = punchOf(strike, userData.target.thickness, Math.abs(strike.way.dot(normalVec)));
+          if (strike.punch > 1) through = throughPlate(shot.bulletParams, velocity, strike.punch);
+          strike.push = strike.momentum - shot.bulletParams.mass * (through?.velocity.length() ?? 0);
+          strike.flattens = !splatters(velocity, normalVec);
+          if (strike.flattens && strike.punch <= 1)
           {
-            this.hud.updateImpactStatus(
-            {
-              type: 'hit'
-            });
+            const back = bounceOff(velocity, normalVec);
+            SlugFactory.create(at.clone().addScaledVector(back, 0.03 / (back.length() || 1)), back, shot.bulletParams.diameter);
           }
-        }
-        // Handle boar hits
-        else if (userData.type === 'boar')
-        {
-          const boar = BoarFactory.getByObjectId(userData.boarObjectId);
-          if (boar && !boar.isDead)
+          if (through)
           {
-            const boarVel = impactBullet.getVelocity();
-            console.log(`[Boar] HIT! objectId=${userData.boarObjectId}, position=(${impactPosition.x.toFixed(2)}, ${impactPosition.y.toFixed(2)}, ${impactPosition.z.toFixed(2)}), velocity=(${boarVel.x.toFixed(2)}, ${boarVel.y.toFixed(2)}, ${boarVel.z.toFixed(2)})`);
-            boarVel.delete();
-
-            // Mist at the impact point
-            const impactPointThree = new THREE.Vector3(
-              impactPosition.x,
-              impactPosition.y,
-              impactPosition.z
-            );
-
-            DustCloudFactory.create(
-            {
-              position: impactPointThree,
-              ...Config.HIT_MIST_CONFIG
-            });
-
-            // Only kill non-debug boars
-            if (!boar.isDebugBoar)
-            {
-              // Kill the boar
-              boar.die();
-
-              // Let later shots pass through it
-              boar.setHittable(false);
-            }
-
-            // Update HUD with hit status
-            if (this.hud)
-            {
-              this.hud.updateImpactStatus(
-              {
-                type: 'hit'
-              });
-            }
+            // The plate only gets the speed that the bullet lost
+            const lost = velocity.clone().sub(through.velocity);
+            const change = new this.btk.Vector3D(lost.x, lost.y, lost.z);
+            const rest = new this.btk.Bullet(impactBullet, impactPosition, change, 0);
+            userData.target.hit(rest, strike);
+            rest.delete();
+            change.delete();
           }
-        }
-        // Handle zombie hits
-        else if (userData.type === 'zombie')
-        {
-          const velocity = impactBullet.getVelocity();
-          ZombieFactory.getByObjectId(userData.zombieObjectId)?.hit(
-            userData.bone,
-            new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z),
-            new THREE.Vector3(velocity.x, velocity.y, velocity.z)
-          );
-          velocity.delete();
+          else userData.target.hit(impactBullet, strike);
+
           this.hud?.updateImpactStatus(
           {
             type: 'hit'
           });
         }
-        // Handle prairie dog hits
-        else if (userData.type === 'prairieDog')
+        else if (['boar', 'zombie', 'prairieDog'].includes(userData.type))
         {
-          // Only process impact if prairie dog is raised (if lowered, no impact)
-          const prairieDog = PrairieDogFactory.getAt(userData.index);
-          if (prairieDog && prairieDog.isRaised())
+          absorbed = this.hitCreature(userData, at, velocity, strike);
+          if (absorbed > 0)
           {
-            // Mist at the impact point
-            const impactPointThree = new THREE.Vector3(
-              impactPosition.x,
-              impactPosition.y,
-              impactPosition.z
-            );
-
-            DustCloudFactory.create(
+            this.hud?.updateImpactStatus(
             {
-              position: impactPointThree,
-              ...Config.HIT_MIST_CONFIG
-            });
-
-            // Handle hit: shoot up then lower quickly
-            PrairieDogFactory.hit(userData.index);
-
-            // Disable this collider so it won't block future shots
-            if (prairieDog.objectId >= 0)
-            {
-              this.impactDetector.setColliderEnabled(prairieDog.objectId, false);
-            }
-
-            // Update HUD with hit status
-            if (this.hud)
-            {
-              this.hud.updateImpactStatus(
-              {
-                type: 'hit'
-              });
-            }
-          }
-        }
-        else
-        {
-          // Hit something that's not a target (berm, ground) - count as miss
-          if (this.hud)
-          {
-            this.hud.updateImpactStatus(
-            {
-              type: 'miss'
+              type: 'hit'
             });
           }
         }
+        else if (userData.type === 'chain') snapped = userData.plate.hitChain(userData.chain, strike, at);
 
         // Create dust effect and impact mark via callback
         if (userData.onImpact)
         {
-          const normalVec = new THREE.Vector3(impact.normal.x, impact.normal.y, impact.normal.z);
-          const velocity = impactBullet.getVelocity();
-          const velocityVec = new THREE.Vector3(velocity.x, velocity.y, velocity.z);
-          userData.onImpact(impactPosition, normalVec, velocityVec, this.scene, this.windGenerator, userData.mesh);
-          velocity.delete();
+          userData.onImpact(impactPosition, normalVec, velocity, strike, userData.mesh);
         }
 
-        // Play sound if sound name provided
-        if (userData.soundName && this.audioManager)
+        const riding = this.flyCamShot === shot;
+        const rest = userData.stuff ? this.carryOn(shot, impact.time, at, velocity, userData.bar ? roundNormal(at, userData.bar) : normalVec, userData.stuff, userData.deep) : null;
+
+        if (through)
         {
-          // Shooter position (scope/camera position)
-          const shooterPos = new THREE.Vector3(0, Config.SHOOTER_HEIGHT, 0);
+          shot.told = true; // It was a hit, whatever comes next
+          const next = this.goOn(shot, impact.time, at.clone().addScaledVector(strike.way, userData.target.thickness + 0.03), through);
+          next.hush ??= 'soft';
+          this.follow(shot, next);
+        }
 
-          // Impact position in Three.js coordinates
-          const impactPosThree = new THREE.Vector3(
-            impactPosition.x,
-            impactPosition.y,
-            impactPosition.z
-          );
-
-          // Calculate distance from target to shooter
-          const distance_m = impactPosThree.distanceTo(shooterPos);
-
-          // When flying with this bullet, the camera is at the impact point, so
-          // skip both the speed-of-sound delay and the distance-based volume
-          // attenuation (otherwise the impact would arrive late and quiet,
-          // well after the cam already returned to the shooter).
-          const isFlyCamShot = (this.flyCamShot === shot);
-
-          const speedOfSound = this.rifleZero.atmosphere.getSpeedOfSound();
-          const delaySeconds = isFlyCamShot ? 0 : distance_m / speedOfSound;
-
-          if (userData.soundName === 'steel' || userData.soundName === 'dirt')
+        const inBody = absorbed < Infinity;
+        // What a bullet hits after a body makes no sound, or it would seem to come from the body
+        const heard = !shot.hush || (shot.hush === 'soft' && ['steel', 'chain', 'tube'].includes(userData.soundName));
+        if ((inBody || (userData.soundName && heard)) && this.audioManager)
+        {
+          // Riding along, the camera is where the bullet is, so nothing is late or faint
+          const distance = riding ? 0 : at.distanceTo(new THREE.Vector3(0, Config.SHOOTER_HEIGHT, 0));
+          const c = this.rifleZero.atmosphere.getSpeedOfSound();
+          this.audioManager.playHit(
           {
-            const velocity = impactBullet.getVelocity();
-            this.audioManager.playHit(
-            {
-              size: userData.target?.width,
-              distance: isFlyCamShot ? 0 : distance_m,
-              speed: velocity.magnitude(),
-              delay: delaySeconds
-            });
-            velocity.delete();
-          }
-          else
+            kind: inBody ? 'body' : snapped ? 'snap' : userData.soundName,
+            size: userData.target?.width,
+            broken: userData.target?.broken,
+            distance,
+            strike,
+            delay: distance / c
+          });
+          if (rest?.glanced && userData.stuff === STUFF.steel)
           {
-            // Volume attenuation: linear interpolation from 100% at 100 yards to 10% at max range distance
-            const minDistance_m = btk.Conversions.yardsToMeters(100.0); // Full volume at 100 yards
-            const maxDistance_m = Config.LANDSCAPE_CONFIG.groundLength; // Max range distance
-
-            let volume;
-            if (isFlyCamShot || distance_m <= minDistance_m)
+            const speed = rest.velocity.length();
+            this.audioManager.playWhine(
             {
-              volume = 1.0; // Full volume in bullet cam, or at/closer than 100 yards
-            }
-            else if (distance_m >= maxDistance_m)
-            {
-              volume = 0.1; // Minimum volume at or beyond max distance
-            }
-            else
-            {
-              // Linear interpolation between minDistance and maxDistance
-              const t = (distance_m - minDistance_m) / (maxDistance_m - minDistance_m);
-              volume = 1.0 - t * (1.0 - 0.1); // Interpolate from 1.0 to 0.1
-            }
-
-            // Play sound with delay and volume
-            this.audioManager.playSoundDelayed(userData.soundName, delaySeconds,
-            {
-              volume
+              spin: shot.spin / (2 * Math.PI),
+              speed,
+              size: shot.bulletParams.diameter,
+              distance,
+              away: rest.velocity.dot(at.clone().setY(at.y - Config.SHOOTER_HEIGHT).normalize()) / speed,
+              delay: distance / c,
+              c
             });
           }
         }
 
-        // Mark shot as dead
+        // Stopped by something that is not a target
+        if ((userData.stuff || userData.type === 'chain') && !rest && !shot.told)
+        {
+          this.hud?.updateImpactStatus(
+          {
+            type: 'miss'
+          });
+        }
         shot.markDead(impact.time);
         this.endCrack(shot, impact.time, impactPosition);
+        if (inBody)
+        {
+          shot.told = true;
+          if (absorbed > 0) this.flyOn(shot, impact.time, at, velocity, strike.energy - absorbed);
+        }
 
         // Cleanup
         impactPosition.delete();
@@ -2620,6 +2627,242 @@ class SteelSimulator
         impactPoint.delete();
       }
     }
+  }
+
+  /**
+   * A bullet strikes something alive, or nearly
+   * @returns {number} Energy it leaves there, J
+   */
+  hitCreature(userData, at, velocity, strike)
+  {
+    if (userData.type === 'zombie') return ZombieFactory.getByObjectId(userData.zombieObjectId)?.hit(userData.bone, at, velocity, strike) ?? 0;
+
+    let absorbed = 0;
+    if (userData.type === 'boar')
+    {
+      const boar = BoarFactory.getByObjectId(userData.boarObjectId);
+      if (!boar || boar.isDead) return 0;
+      absorbed = boar.isDebugBoar ? Infinity : boar.hit(userData.bone, at, velocity, strike);
+    }
+    else
+    {
+      const prairieDog = PrairieDogFactory.getAt(userData.index);
+      if (!prairieDog?.isRaised()) return 0;
+      PrairieDogFactory.hit(userData.index, strike, velocity.clone().normalize());
+      // So it won't block later shots
+      if (prairieDog.objectId >= 0) this.impactDetector.setColliderEnabled(prairieDog.objectId, false);
+      absorbed = 50 + 0.1 * strike.energy;
+    }
+    const mist = userData.type === 'boar' ? Config.HOG_MIST_CONFIG : Config.HIT_MIST_CONFIG;
+    DustCloudFactory.create(
+    {
+      position: at,
+      ...mist,
+      size: mist.size * strike.size,
+      amount: strike.size,
+      normal: velocity
+    });
+    if (strike.energy > 300)
+    {
+      // More of a mess the harder it is hit
+      const hog = userData.type === 'boar';
+      DustCloudFactory.create(
+      {
+        position: at,
+        color: Config.HIT_MIST_CONFIG.color,
+        kind: 'gore',
+        size: Math.min(2.6, (hog ? 1.3 : 0.6) * strike.size),
+        amount: strike.size,
+        normal: velocity
+      });
+      ChunkFactory.burst(at, velocity.clone().normalize(),
+      {
+        count: Math.round((hog ? 6 : 3) * strike.size ** 2),
+        size: (hog ? 0.045 : 0.016) * Math.min(1.5, 0.6 + 0.4 * strike.size),
+        speed: 2.5 + 2.5 * strike.size,
+        coat: hog ? HOG_HIDE : DOG_HIDE
+      });
+    }
+    return absorbed;
+  }
+
+  /**
+   * What is left of a bullet comes out the far side of a body, turned a little and tumbling.
+   * It stirs up dirt or swings steel behind it, but only the body counts.
+   */
+  flyOn(shot, time, at, velocity, energy)
+  {
+    energy *= 0.5; // It opens up, and the rest of the body takes its share
+    if (!(energy > 1500)) return; // Most stay in. Only the big ones come out.
+    const way = velocity.clone().normalize();
+    const from = at.clone().addScaledVector(way, 0.7); // Clear of the body
+    for (const axis of ['x', 'y']) way[axis] += (Math.random() - 0.5) * 0.05;
+    const speed = Math.sqrt(2 * energy / shot.bulletParams.mass);
+    this.goOn(shot, time, from,
+    {
+      velocity: way.normalize().multiplyScalar(speed),
+      bc: upsetBc(shot.bulletParams, 0.2 + 0.3 * Math.random())
+    }).hush = 'all';
+  }
+
+  /**
+   * A bullet that hit something flies on from there
+   * @param {Shot} shot - The flight so far
+   * @param {number} time - When it ended, seconds into it
+   * @param {THREE.Vector3} from - Where the next one starts
+   * @param {Object} rest - {velocity, bc (share of it left), straight} from glance() or pierce()
+   * @returns {Shot}
+   */
+  goOn(shot, time, from, { velocity, bc, straight = false })
+  {
+    const btk = this.btk;
+    const next = ShotFactory.create(
+    {
+      initialPosition: new btk.Vector3D(from.x, Math.max(from.y, this.landscape.getHeightAt(from.x, from.z) + 0.02), from.z),
+      initialVelocity: new btk.Vector3D(velocity.x, velocity.y, velocity.z),
+      bulletParams:
+      {
+        ...shot.bulletParams,
+        // One already tumbling does not get much worse
+        bc: straight ? shot.bulletParams.bc * bc : Math.min(shot.bulletParams.bc, shot.cleanBc * bc),
+        spinRate: straight ? shot.bulletParams.spinRate : 0
+      },
+      atmosphere: this.rifleZero.atmosphere,
+      windGenerator: this.windGenerator,
+      scene: this.scene
+    });
+    next.began = shot.began + time;
+    next.spin = shot.spin;
+    next.cleanBc = shot.cleanBc;
+    next.told = shot.told;
+    next.hush = shot.hush;
+    const late = shot.getTrajectory().getTotalTime() - time;
+    if (late > 1e-4) next.advanceSubstep(late);
+    return next;
+  }
+
+  /** Hand the sonic crack and the bullet camera over to the rest of a flight */
+  follow(shot, next)
+  {
+    next.crack = shot.crack;
+    shot.crack = null;
+    if (this.flyCamShot === shot) this.flyCamShot = next;
+  }
+
+  /** Height of the ground, berms and all */
+  surfaceAt(x, z)
+  {
+    const berm = this.berms.find(b => x > b.minX && x < b.maxX && z < b.near && z > b.far);
+    return this.landscape.getHeightAt(x, z) + (berm ? Math.max(0, bermRise(berm, x, z)) : 0);
+  }
+
+  /**
+   * A bullet hits something that is not a target: it may glance off or go through
+   * @param {Shot} shot
+   * @param {number} time - Seconds into the flight
+   * @param {THREE.Vector3} at
+   * @param {THREE.Vector3} velocity - m/s
+   * @param {THREE.Vector3} normal
+   * @param {Object} stuff - One of STUFF
+   * @param {number} [deep] - How thick it is, meters. Earth is measured.
+   * @returns {Object|null} {velocity, glanced} if it flies on
+   */
+  carryOn(shot, time, at, velocity, normal, stuff, deep)
+  {
+    const bullet = shot.bulletParams,
+      earth = stuff === STUFF.soil;
+    const way = velocity.clone().normalize(),
+      square = Math.max(0.15, -way.dot(normal));
+    // One that is already tumbling digs in
+    let rest = earth && shot.hush ? null : glance(bullet, velocity, normal, stuff);
+    if (!rest && stuff.wall && !splatters(velocity, normal) && !pierce(bullet, velocity, normal, stuff, square)) rest = glance(bullet, velocity, normal, stuff, true);
+    const from = at.clone(),
+      glanced = rest !== null;
+    if (glanced)
+    {
+      from.addScaledVector(normal, 0.03);
+      if (earth) shot.told = true; // It was a miss, whatever comes next
+    }
+    else if (earth)
+    {
+      // Only a crest is thin enough. Within a dozen calibers of the open air, dirt is blown up and away
+      // and holds a bullet back less.
+      const STEP = 0.04,
+        STEPS = 40;
+      let last = 0,
+        inside = 0;
+      for (let i = 1; i <= STEPS; i++)
+      {
+        from.copy(at).addScaledVector(way, i * STEP);
+        const under = this.surfaceAt(from.x, from.z) - from.y;
+        if (under <= 0) continue;
+        last = i;
+        inside += Math.min(1, under / (12 * bullet.diameter));
+      }
+      if (last === STEPS) return null;
+      rest = pierce(bullet, velocity, normal, stuff, Math.max(0.5, inside) * STEP);
+      if (!rest) return null;
+      from.copy(at).addScaledVector(way, (last + 1) * STEP);
+      DustCloudFactory.create(
+      {
+        ...Config.BERM_DUST_CONFIG,
+        position: from.clone(),
+        size: Config.BERM_DUST_CONFIG.size * strikeOf(bullet, rest.velocity.length()).size,
+        normal: way
+      });
+      from.addScaledVector(way, 0.08);
+    }
+    else
+    {
+      rest = pierce(bullet, velocity, normal, stuff, stuff.wall ? square : Math.min(deep / square, 4 * deep));
+      if (!rest) return null;
+      from.addScaledVector(way, (stuff.wall ? deep : Math.min(deep / square, 4 * deep)) + 0.01);
+    }
+    const next = this.goOn(shot, time, from, rest);
+    if (earth) next.hush ??= 'soft'; // Dirt on dirt would sound like an echo
+    this.follow(shot, next);
+    return {
+      velocity: rest.velocity,
+      glanced
+    };
+  }
+
+  /** The first cloth on a stretch of flight, with the time and velocity there */
+  findClothImpact(trajectory, t0, t1)
+  {
+    if (!(t1 > t0)) return null;
+    const read = (t) =>
+    {
+      const point = trajectory.atTime(t);
+      if (!point) return null;
+      const state = point.getState(),
+        p = state.getPosition(),
+        v = state.getVelocity();
+      const found = {
+        position: new THREE.Vector3(p.x, p.y, p.z),
+        velocity: new THREE.Vector3(v.x, v.y, v.z)
+      };
+      for (const item of [p, v, state, point]) item.delete();
+      return found;
+    };
+    const from = read(t0),
+      to = read(t1);
+    if (!from || !to) return null;
+    const cloth = this.markerFactory?.findCloth(from.position, to.position);
+    return cloth ?
+    {
+      ...cloth,
+      time: t0 + (t1 - t0) * cloth.share,
+      velocity: from.velocity.lerp(to.velocity, cloth.share)
+    } : null;
+  }
+
+  /** Flags and socks: nothing to see or hear from the bench but a twitch, and the bullet is a touch off its line */
+  passCloth(shot, time, cloth, velocity)
+  {
+    tugCloth(cloth, velocity.clone().normalize());
+    this.carryOn(shot, time, cloth.point, velocity, cloth.normal, STUFF.cloth, 0.0003);
+    shot.markDead(time);
   }
 
   /** Finish the shots that reached the ground (times found in checkBulletTargetCollisions) */
@@ -2635,23 +2878,28 @@ class SteelSimulator
       const state = point.getState();
       const position = state.getPosition();
       const velocity = state.getVelocity();
-      this.createGroundImpact(new THREE.Vector3(position.x, this.landscape.getHeightAt(position.x, position.z), position.z), new THREE.Vector3(velocity.x, velocity.y, velocity.z));
+      const strike = strikeOf(shot.bulletParams, velocity.magnitude());
+      this.createGroundImpact(new THREE.Vector3(position.x, this.landscape.getHeightAt(position.x, position.z), position.z), new THREE.Vector3(velocity.x, velocity.y, velocity.z), strike);
       const distance = Math.hypot(position.x, position.y - Config.SHOOTER_HEIGHT, position.z);
       const riding = this.flyCamShot === shot;
-      this.audioManager?.playHit(
+      if (!shot.hush) this.audioManager?.playHit(
       {
+        kind: 'ground',
         distance: riding ? 0 : distance,
-        speed: velocity.magnitude(),
+        strike,
         delay: riding ? 0 : distance / this.rifleZero.atmosphere.getSpeedOfSound()
       });
+      const landed = new THREE.Vector3(position.x, position.y, position.z);
+      const wasTold = shot.told;
+      this.carryOn(shot, shot.groundTime, landed, new THREE.Vector3(velocity.x, velocity.y, velocity.z), this.landscape.terrain.normalAt(position.x, position.z), STUFF.soil);
       this.endCrack(shot, shot.groundTime, position);
       velocity.delete();
       position.delete();
       state.delete();
       point.delete();
 
-      // Ground hit = miss
-      if (this.hud)
+      // Ground hit = miss, unless it went through an animal first
+      if (this.hud && !wasTold)
       {
         this.hud.updateImpactStatus(
         {
@@ -2701,11 +2949,15 @@ class SteelSimulator
 
     Trace.update(dt);
     ShotFactory.updateTraces();
+    this.endSubsonicCracks();
     ShotFactory.cleanupDeadShots();
 
     SteelTargetFactory.stepPhysics(dt);
     SteelTargetFactory.updateDisplay();
     ReactiveTargetFactory.update(dt);
+    ShardFactory.update(dt);
+    SlugFactory.update(dt);
+    ChunkFactory.update(dt);
 
     DustCloudFactory.updateAll(dt, this.windGenerator);
     this.markerFactory.updateAll(this.windGenerator, dt, this.scope.getCamera());
@@ -3024,6 +3276,7 @@ function setupLoadPresets()
     const load = all[select.value];
     if (!load) return; // Custom keeps the numbers as they are
     for (const key of [...LOAD_FIELDS, 'zeroDistance']) document.getElementById(key).value = load[key];
+    document.getElementById('recoilPreset').value = LOAD_PRESETS.find(group => group.loads.includes(load)).recoil;
     SettingsCookies.saveAll();
     applySettings();
   });

@@ -1,7 +1,6 @@
 /**
  * AudioManager - Manages audio loading and playback for Steel Simulator
- * Handles Web Audio API context and buffer management
- * Supports immediate and scheduled/delayed sound playback
+ * Handles Web Audio API context and buffer management, and makes the sounds that depend on the bullet
  */
 
 const LOG_PREFIX = '[AudioManager]';
@@ -29,12 +28,6 @@ const AUDIO_MANIFEST = {
     type: 'oneshot'
   },
 
-  ricochet:
-  {
-    path: '../audio/ricochet.mp3',
-    type: 'oneshot'
-  },
-
   // Ambient sounds
   background_noise:
   {
@@ -52,6 +45,122 @@ const HIT_LEAD = 0.05; // s of silence before each hit
 const HIT_LENGTH = 1.1; // s
 const HIT_FULL = 91.44; // m, at full volume this close and nearer
 
+/**
+ * Links knocking together. Short scrapes of bright noise: anything that rings on at a clear pitch
+ * sounds like a xylophone.
+ * @param {...number[]} knocks - [seconds, loud] of each
+ */
+const clinks = (...knocks) => knocks.flatMap(([start, loud], i) => [
+  { noise: 5000 + 900 * (i * 7 % 5), over: 1400 + 350 * (i * 3 % 4), loud, start, rise: 0.0005, fall: 0.005 + 0.002 * (i % 3) },
+  { noise: 1700 + 300 * (i * 5 % 4), over: 500, loud: 0.5 * loud, start: start + 0.002, fall: 0.010 }
+]);
+
+/**
+ * Everything else a bullet lands in, made here from noise below some frequency and falling tones,
+ * all dry. loud is against the rifle, fade how fast it drops with distance.
+ */
+const SOFT_HITS = {
+  // A wet smack
+  body:
+  {
+    loud: 0.3,
+    fade: 0.9,
+    seconds: 0.2,
+    parts: [
+      { noise: 420, loud: 1.2, fall: 0.022, rise: 0.002 },
+      { noise: 420, loud: 0.6, fall: 0.02, start: 0.045, rise: 0.008 },
+      { noise: 1100, loud: 0.35, fall: 0.007 },
+      { tone: 195, to: 75, loud: 0.7, fall: 0.035, rise: 0.002 }
+    ]
+  },
+  // Turf: a dull thud and a little dirt coming down
+  ground:
+  {
+    loud: 0.24,
+    fade: 0.95,
+    seconds: 0.5,
+    parts: [
+      { tone: 120, to: 58, loud: 0.9, fall: 0.045, rise: 0.003 },
+      { noise: 380, loud: 0.9, fall: 0.045, rise: 0.003 },
+      { noise: 1800, loud: 0.05, fall: 0.09, start: 0.1, rise: 0.05 }
+    ]
+  },
+  // A bank of packed dirt: deeper, longer, and more of it runs down
+  berm:
+  {
+    loud: 0.34,
+    fade: 0.9,
+    seconds: 0.8,
+    parts: [
+      { tone: 95, to: 44, loud: 1, fall: 0.075, rise: 0.003 },
+      { noise: 260, loud: 1, fall: 0.08, rise: 0.003 },
+      { noise: 1500, loud: 0.10, fall: 0.16, start: 0.1, rise: 0.08 }
+    ]
+  },
+  // A post: a knock
+  wood:
+  {
+    loud: 0.24,
+    fade: 0.9,
+    seconds: 0.18,
+    parts: [
+      { tone: 430, loud: 0.8, fall: 0.022 },
+      { tone: 985, loud: 0.45, fall: 0.011 },
+      { noise: 1500, loud: 0.7, fall: 0.006 }
+    ]
+  },
+  // A sign board: a flat slap
+  board:
+  {
+    loud: 0.22,
+    fade: 0.9,
+    seconds: 0.18,
+    parts: [
+      { noise: 1100, loud: 1, fall: 0.012 },
+      { tone: 240, to: 190, loud: 0.5, fall: 0.03 }
+    ]
+  },
+  // The steel tube of a rack or a flag pole: a hollow clank
+  tube:
+  {
+    loud: 0.34,
+    fade: 0.6,
+    seconds: 0.5,
+    parts: [
+      { tone: 640, loud: 0.5, fall: 0.09 },
+      { tone: 1510, loud: 0.5, fall: 0.07 },
+      { tone: 2840, loud: 0.35, fall: 0.045 },
+      { tone: 4450, loud: 0.2, fall: 0.03 },
+      { noise: 4500, loud: 0.5, fall: 0.005 }
+    ]
+  },
+  // A chain that holds: a dull clack, and links that knock together as it shakes
+  chain:
+  {
+    loud: 0.22,
+    fade: 0.6,
+    seconds: 0.55,
+    parts: [
+      { noise: 5200, over: 900, loud: 1, fall: 0.006 },
+      { noise: 1300, loud: 0.5, fall: 0.012 },
+      ...clinks([0.045, 0.5], [0.083, 0.34], [0.142, 0.4], [0.171, 0.22], [0.246, 0.26], [0.338, 0.14], [0.421, 0.08])
+    ]
+  },
+  // One that is cut: a hard crack, and the loose ends thrashing about
+  snap:
+  {
+    loud: 0.36,
+    fade: 0.55,
+    seconds: 0.9,
+    parts: [
+      { noise: 9000, over: 1500, loud: 1.5, fall: 0.005 },
+      { noise: 2200, over: 300, loud: 1.1, fall: 0.016 },
+      { tone: 210, to: 120, loud: 0.35, fall: 0.02 },
+      ...clinks([0.038, 0.7], [0.061, 0.45], [0.102, 0.6], [0.129, 0.3], [0.187, 0.5], [0.214, 0.36], [0.293, 0.38], [0.322, 0.2], [0.417, 0.25], [0.473, 0.12], [0.588, 0.14], [0.702, 0.07])
+    ]
+  }
+};
+
 const CRACK_RATE = 22050; // Hz
 const CRACK_TAKES = 3;
 const ECHO_FADE = 1.1; // s for the echoes to fall to about a third
@@ -63,7 +172,6 @@ export class AudioManager
     this.audioContext = null;
     this.audioBuffers = new Map();
     this.activeSources = new Set();
-    this.scheduledSources = new Set(); // Track scheduled sources for cleanup
     this.loopingSources = new Map(); // Map<soundId, {source, gainNode}>
     this.loadingProgress = 0;
 
@@ -71,6 +179,7 @@ export class AudioManager
     this.crackWorker = null;
     this.crackTakes = []; // Sonic cracks ready to play
     this.cracks = new Set(); // Sonic cracks playing now
+    this.softHits = new Map(); // By kind, see SOFT_HITS
 
     // Pre-created gain nodes for instant playback (node pooling)
     this.gainNodePool = [];
@@ -176,49 +285,132 @@ export class AudioManager
   }
 
   /**
-   * Play a bullet striking a steel plate or dirt
-   * @param {Object} hit
-   * @param {number} [hit.size] - Plate width in meters. Leave out for dirt
-   * @param {number} hit.distance - Meters to the listener
-   * @param {number} hit.speed - Bullet speed at impact, m/s
-   * @param {number} hit.delay - Seconds until the sound arrives
+   * The rifle going off
+   * @param {Object} report - From reportOf()
    */
-  playHit({ size, distance, speed, delay })
+  playShot(report)
   {
-    const buffer = this.audioBuffers.get('steel_hits');
+    const buffer = this.audioBuffers.get('long_shot');
     if (!buffer) return;
     const context = this.initializeContext();
-    let row = HIT_SIZES.length,
-      loud = 0.1,
-      fade = 1.4; // Dirt is soft: hardly there past a few hundred meters
-    if (size !== undefined)
-    {
-      const inches = size / 0.0254;
-      const off = (s) => Math.abs(Math.log(inches / s));
-      row = HIT_SIZES.reduce((best, s, i) => off(s) < off(HIT_SIZES[best]) ? i : best, 0);
-      fade = 0.5; // Real sound drops faster than this, but distant steel has to be heard over the wind
-      loud = 0.42 * Math.min(Math.max((inches / 12) ** 0.25, 0.7), 1.2);
-    }
-    loud *= Math.min(Math.max(speed / 600, 0.4), 1.2) * (HIT_FULL / Math.max(distance, HIT_FULL)) ** fade;
-
     const source = context.createBufferSource();
     source.buffer = buffer;
-    source.playbackRate.value = 0.975 + Math.random() * 0.05;
-    // Air takes the top off a sound: about 4 kHz left at 100 m, 1.4 kHz at 1000 m
-    const air = context.createBiquadFilter();
-    air.type = 'lowpass';
-    air.frequency.value = Math.min(Math.max(24700 / (distance + 10) ** 0.37 - 500, 1200), 12000);
+    source.playbackRate.value = report.rate;
+    const boom = context.createBiquadFilter();
+    boom.type = 'lowshelf';
+    boom.frequency.value = 220;
+    boom.gain.value = report.boom;
     const gain = context.createGain();
-    gain.gain.value = loud;
-    source.connect(air).connect(gain).connect(this.output);
+    gain.gain.setValueAtTime(report.volume, context.currentTime);
+    gain.gain.setTargetAtTime(0, context.currentTime + 0.05, report.ring);
+    source.connect(boom).connect(gain).connect(this.output);
     this.activeSources.add(source);
     source.onended = () =>
     {
       this.activeSources.delete(source);
       gain.disconnect();
     };
+    source.start();
+    source.stop(context.currentTime + 0.05 + report.ring * 7);
+  }
+
+  /** The sound of a bullet landing in something that does not ring. Each is made once. */
+  softHit(context, kind)
+  {
+    let buffer = this.softHits.get(kind);
+    if (buffer) return buffer;
+    const rate = context.sampleRate;
+    const { seconds, parts } = SOFT_HITS[kind];
+    buffer = context.createBuffer(1, Math.round(seconds * rate), rate);
+    const out = buffer.getChannelData(0);
+    for (const { noise, over = 0, tone, to = tone, loud, start = 0, rise = 0.001, fall } of parts)
+    {
+      const keep = noise ? 1 - Math.exp(-2 * Math.PI * noise / rate) : 0;
+      let one = 0,
+        two = 0,
+        low = 0,
+        phase = 0;
+      const sink = 1 - Math.exp(-2 * Math.PI * over / rate); // Takes away what is below over, Hz
+      for (let i = Math.round(start * rate); i < out.length; i++)
+      {
+        const t = i / rate - start;
+        const shape = loud * Math.min(1, t / rise) * Math.exp(-t / fall);
+        if (noise)
+        {
+          one += keep * (Math.random() * 2 - 1 - one);
+          two += keep * (one - two);
+          low += sink * (two - low);
+          out[i] += shape * (two - low) / Math.sqrt(keep); // As loud however dull it is
+        }
+        else
+        {
+          phase += 2 * Math.PI * (to + (tone - to) * Math.exp(-t / 0.02)) / rate;
+          out[i] += shape * Math.sin(phase);
+        }
+      }
+    }
+    const end = Math.round(0.02 * rate);
+    let peak = 0;
+    for (let i = 0; i < out.length; i++)
+    {
+      out[i] *= Math.min(1, (out.length - i) / end);
+      peak = Math.max(peak, Math.abs(out[i]));
+    }
+    for (let i = 0; i < out.length; i++) out[i] *= 0.9 / peak;
+    this.softHits.set(kind, buffer);
+    return buffer;
+  }
+
+  /**
+   * A bullet lands
+   * @param {Object} options
+   * @param {string} options.kind - 'steel' or one of SOFT_HITS
+   * @param {number} [options.size] - Of a steel plate, meters
+   * @param {boolean} [options.broken] - The plate broke up
+   * @param {number} options.distance - To the listener, meters
+   * @param {Object} options.strike - From strikeOf()
+   * @param {number} options.delay - Seconds until it is heard
+   */
+  playHit({ kind, size, broken = false, distance, strike, delay })
+  {
+    const context = this.initializeContext();
+    const soft = SOFT_HITS[kind];
+    const buffer = soft ? this.softHit(context, kind) : this.audioBuffers.get('steel_hits');
+    if (!buffer) return;
+    const inches = (size ?? 0.2) / 0.0254;
+    // Real sound drops faster with distance than steel does here, but it has to be heard over the wind
+    const fade = soft ? soft.fade : 0.5;
+    let loud = soft ? soft.loud : 0.42 * Math.min(Math.max((inches / 12) ** 0.25, 0.7), 1.2);
+    loud *= strike.loud * (HIT_FULL / Math.max(distance, HIT_FULL)) ** fade;
+
+    if (soft)
+    {
+      // A bigger round into something soft makes a deeper sound
+      const deep = ['tube', 'chain', 'snap'].includes(kind) ? 1 : strike.size ** -0.2;
+      this.playFrom(context, buffer, distance, loud, (0.92 + Math.random() * 0.16) * deep).start(context.currentTime + delay);
+      return;
+    }
+    const off = (s) => Math.abs(Math.log(inches / s));
+    const row = HIT_SIZES.reduce((best, s, i) => off(s) < off(HIT_SIZES[best]) ? i : best, 0);
+    // Between two recorded sizes the pitch goes with the size
+    const fit = Math.min(Math.max((HIT_SIZES[row] / inches) ** 0.6, 0.8), 1.25);
+    const source = this.playFrom(context, buffer, distance, loud, fit * (0.975 + Math.random() * 0.05));
+    // A harder hit wakes more of the high ringing
+    const bright = context.createBiquadFilter();
+    bright.type = 'highshelf';
+    bright.frequency.value = 1800;
+    bright.gain.value = Math.min(Math.max(9 * Math.log10(strike.loud) * 2, -9), 4);
+    source.out.disconnect();
+    source.out.connect(bright).connect(this.output);
+    const from = context.currentTime + delay;
+    if (broken)
+    {
+      // Cracked steel only clanks
+      source.out.gain.setValueAtTime(loud * 1.2, from);
+      source.out.gain.setTargetAtTime(0, from + 0.02, 0.05);
+    }
     const slot = row * HIT_TAKES + Math.floor(Math.random() * HIT_TAKES);
-    source.start(context.currentTime + delay, slot * HIT_SLOT + HIT_LEAD, HIT_LENGTH);
+    source.start(from, slot * HIT_SLOT + HIT_LEAD, HIT_LENGTH);
   }
 
   /**
@@ -257,7 +449,7 @@ export class AudioManager
 
   /**
    * The crack rolling away downrange, from the moment of the shot
-   * @returns {Object|null} Pass to endCrack when the bullet stops
+   * @returns {Object|null} Pass to endCrack when the bullet stops or goes subsonic
    */
   playCrack()
   {
@@ -271,6 +463,7 @@ export class AudioManager
     const crack = {
       source,
       gain,
+      ended: false,
       start: context.currentTime
     };
     this.cracks.add(crack);
@@ -286,15 +479,17 @@ export class AudioManager
   /**
    * The bullet stopped, so no crack was made beyond there. The echoes take a while to die away.
    * @param {Object|null} crack - From playCrack
-   * @param {number} heard - Seconds after the shot when the last of it reaches the listener
+   * @param {number} heard - Seconds after the shot when the last of it reaches the listener. Echoes go on from there.
+   * @param {number} fade - Seconds for those echoes to fall to about a third
    */
-  endCrack(crack, heard)
+  endCrack(crack, heard, fade = ECHO_FADE)
   {
-    if (!crack || !this.cracks.has(crack)) return;
+    if (!crack || crack.ended || !this.cracks.has(crack)) return;
+    crack.ended = true;
     const from = Math.max(crack.start + heard, this.audioContext.currentTime);
     crack.gain.gain.setValueAtTime(1, from);
-    crack.gain.gain.setTargetAtTime(0, from, ECHO_FADE);
-    crack.source.stop(from + ECHO_FADE * 5);
+    crack.gain.gain.setTargetAtTime(0, from, fade);
+    crack.source.stop(from + fade * 5);
   }
 
   /** Silence every crack and forget the takes, for a new range or rifle */
@@ -402,7 +597,6 @@ export class AudioManager
       source.onended = () =>
       {
         this.activeSources.delete(source);
-        this.scheduledSources.delete(source);
         try
         {
           source.disconnect();
@@ -433,63 +627,68 @@ export class AudioManager
   }
 
   /**
-   * Play a sound with a delay (scheduled playback)
-   * @param {string} id - Sound ID from manifest
-   * @param {number} delaySeconds - Delay in seconds before playing
-   * @param {Object} options - Playback options {volume}
-   * @returns {AudioBufferSourceNode|null} The audio source node
+   * The whine of a bullet that glanced off metal. It hums at the rate it spins, wobbles as it
+   * tumbles, and falls away as drag slows both. Made anew for each one.
+   * @param {Object} options
+   * @param {number} options.spin - Turns per second
+   * @param {number} options.speed - m/s as it leaves
+   * @param {number} options.size - Diameter in meters
+   * @param {number} options.distance - To the listener, meters
+   * @param {number} options.away - Share of its speed that is away from the listener, -1 to 1
+   * @param {number} options.delay - Seconds until it is heard
+   * @param {number} options.c - Speed of sound, m/s
    */
-  playSoundDelayed(id, delaySeconds, options = {})
+  playWhine({ spin, speed, size, distance, away, delay, c })
   {
-    const buffer = this.audioBuffers.get(id);
-    if (!buffer)
-    {
-      console.warn(`${LOG_PREFIX} Audio buffer not found: ${id}`);
-      return null;
-    }
-
     const context = this.initializeContext();
-
-    try
+    const rate = context.sampleRate;
+    const buffer = context.createBuffer(1, Math.round(1.3 * rate), rate);
+    const out = buffer.getChannelData(0);
+    const hum = Math.min(Math.max(spin, 500), 5000),
+      wobble = (14 + 14 * Math.random()) * (0.0067 / size) ** 0.5,
+      slow = 0.35 * (size / 0.0067) ** 0.5, // s to lose half its speed
+      start = 2 * Math.PI * Math.random();
+    let t = 0,
+      phase = 0,
+      breath = 0;
+    const keep = 1 - Math.exp(-2 * Math.PI * 1.5 * hum / rate);
+    for (let i = 0; i < out.length; i++)
     {
-      const source = context.createBufferSource();
-      source.buffer = buffer;
-
-      // Use pooled gain node for lower latency
-      const gainNode = this.getGainNode();
-      gainNode.gain.value = options.volume !== undefined ? options.volume : 1.0;
-      source.connect(gainNode);
-
-      // Track scheduled source
-      this.scheduledSources.add(source);
-      this.activeSources.add(source);
-
-      // Auto-cleanup when sound ends
-      source.onended = () =>
-      {
-        this.activeSources.delete(source);
-        this.scheduledSources.delete(source);
-        try
-        {
-          source.disconnect();
-          this.returnGainNode(gainNode); // Return gain node to pool
-        }
-        catch (e)
-        {
-          // Already disconnected
-        }
-      };
-
-      // Schedule playback at current time + delay
-      const startTime = context.currentTime + delaySeconds;
-      source.start(startTime);
-      return source;
+      const now = speed / (1 + t / slow);
+      // Leaving, it is heard slower than it happens. What it sheds above the speed of sound comes bunched up.
+      const pace = 1 / Math.min(Math.max(1 + away * now / c, 0.5), 2.2);
+      t += pace / rate;
+      const turn = Math.sin(2 * Math.PI * wobble * t + start);
+      phase += 2 * Math.PI * hum * Math.exp(-t / 1.1) * (1 + 0.035 * turn) * pace / rate;
+      breath += keep * (Math.random() * 2 - 1 - breath);
+      const strong = (now / speed) ** 1.6 * (0.6 + 0.4 * turn) * Math.min(1, i / (0.012 * rate)) * Math.min(1, (out.length - i) / (0.2 * rate));
+      out[i] = strong * (0.55 * Math.sin(phase) + 0.18 * Math.sin(2 * phase) + 0.07 * Math.sin(3 * phase) + 0.35 * breath);
     }
-    catch (error)
+    const loud = 0.3 * Math.min(Math.max((speed / 600) * (size / 0.0067) ** 0.5, 0.2), 1.6);
+    this.playFrom(context, buffer, distance, loud * (HIT_FULL / Math.max(distance, HIT_FULL)) ** 0.6, 1).start(context.currentTime + delay + 0.01);
+  }
+
+  /** Set up a sound that comes through so many meters of air, ready to start */
+  playFrom(context, buffer, distance, loud, rate)
+  {
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = rate;
+    // Air takes the top off a sound: about 4 kHz left at 100 m, 1.4 kHz at 1000 m
+    const air = context.createBiquadFilter();
+    air.type = 'lowpass';
+    air.frequency.value = Math.min(Math.max(24700 / (distance + 10) ** 0.37 - 500, 1200), 12000);
+    const gain = context.createGain();
+    gain.gain.value = loud;
+    source.connect(air).connect(gain).connect(this.output);
+    this.activeSources.add(source);
+    source.onended = () =>
     {
-      console.error(`${LOG_PREFIX} Failed to schedule sound ${id}:`, error);
-      return null;
-    }
+      this.activeSources.delete(source);
+      gain.disconnect();
+    };
+    source.out = gain;
+    return source;
   }
 
   /**
@@ -597,7 +796,7 @@ export class AudioManager
   dispose()
   {
     this.stopCracks();
-    console.log(`${LOG_PREFIX} Disposing (${this.activeSources.size} active, ${this.scheduledSources.size} scheduled, ${this.loopingSources.size} looping)`);
+    console.log(`${LOG_PREFIX} Disposing (${this.activeSources.size} active, ${this.loopingSources.size} looping)`);
 
     // Stop all looping sources
     for (const [id, loopData] of this.loopingSources)
@@ -629,7 +828,6 @@ export class AudioManager
       }
     }
     this.activeSources.clear();
-    this.scheduledSources.clear();
 
     // Close audio context
     if (this.audioContext)

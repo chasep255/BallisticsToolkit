@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-Sculpt the steel sim's feral hog, teach it to walk, and write web/models/hog.glb.
+Sculpt the steel sim's feral hog, teach it to walk and run, and write web/models/hog.glb.
 
 Built like the prairie dog, and with its tools (see make_prairie_dog.py): rounded shapes blended
-into one surface, meshed, thinned out, colored and given bristles. This one also has a skeleton and
-a walk. Needs numpy and scipy only.
+into one surface, meshed, thinned out, colored and given bristles. This one also has a skeleton, a
+walk, a gallop and a pose for lying dead. Needs numpy and scipy only.
 
 Units are meters, y is up, it stands on y = 0 and looks toward +z. The file holds:
 "near" with bristles and "far" without, both skinned to the same bones, and a "hit <bone>" shell for
-each bone that bullets can strike. The clip "walk" covers the ground at WALK_SPEED.
+each bone that bullets can strike. The clip "walk" covers the ground at WALK_SPEED
+and "run" at RUN_SPEED. "down" is a single pose.
 Vertex color alpha is 1 for hair and 0 for eyes, nose, tusks and hooves, which are bare and shiny.
 """
 import json
@@ -25,16 +26,15 @@ OUT = Path(__file__).resolve().parent.parent / 'web/models/hog.glb'
 # ---- Skeleton. Legs run shoulder or hip, elbow or stifle, wrist or hock, fetlock, toe ----
 
 WALK_SPEED = 0.8  # m/s, BOAR_CONFIG.walkingSpeed
-CYCLE = 0.78  # s, one full step of all four legs
-GROUNDED = 0.62  # Share of the cycle a hoof is on the ground
+RUN_SPEED = 3.4  # m/s, BOAR_CONFIG.runningSpeed
 FRONT = [V(0.088, 0.560, 0.285), V(0.096, 0.345, 0.170), V(0.088, 0.190, 0.240), V(0.086, 0.070, 0.232), V(0.086, 0.0, 0.290)]
 BACK = [V(0.080, 0.500, -0.350), V(0.098, 0.345, -0.275), V(0.088, 0.215, -0.455), V(0.086, 0.070, -0.425), V(0.086, 0.0, -0.367)]
-LEGS = {'frontL': (FRONT, 1, 0.25), 'frontR': (FRONT, -1, 0.75), 'backL': (BACK, 1, 0.0), 'backR': (BACK, -1, 0.5)}  # And when each lands
+LEGS = {'frontL': (FRONT, 1), 'frontR': (FRONT, -1), 'backL': (BACK, 1), 'backR': (BACK, -1)}
 PARTS = ('Upper', 'Lower', 'Cannon', 'Hoof')
 
 BONES = [('body', None, V(0, 0.50, 0)), ('head', 'body', V(0, 0.560, 0.430)), ('tail', 'body', V(0, 0.565, -0.535)),
          ('earL', 'head', V(0.070, 0.625, 0.545)), ('earR', 'head', V(-0.070, 0.625, 0.545))]
-for leg, (points, s, _) in LEGS.items():
+for leg, (points, s) in LEGS.items():
     for i, part in enumerate(PARTS):
         BONES.append((leg + part, leg + PARTS[i - 1] if i else 'body', points[i] * V(s, 1, 1)))
 NAMES = [b[0] for b in BONES]
@@ -105,7 +105,7 @@ def tail(p):
 def hog(p):
     d = join(torso(p), skull(p), 0.07)
     for s in (-1, 1): d = join(d, ear(p, s), 0.012)
-    for points, s, _ in LEGS.values(): d = join(d, leg(p, points, s), 0.035)
+    for points, s in LEGS.values(): d = join(d, leg(p, points, s), 0.035)
     return join(d, tail(p), 0.012)
 
 
@@ -163,7 +163,7 @@ def bare_parts():
     v, n, f = ball((0, 0.400, 0.958), (0.043, 0.037, 0.014), 14, 24)
     hole = np.min([np.linalg.norm((v - V(s * 0.016, 0.402, 0.970)) / V(0.0085, 0.0115, 0.030), axis=1) for s in (-1, 1)], axis=0)
     add((v, n, f), np.where(hole[:, None] < 1, V(0.008, 0.005, 0.004), V(0.085, 0.052, 0.042)), 'head')
-    for name, (points, s, _) in LEGS.items():
+    for name, (points, s) in LEGS.items():
         for side in (-1, 1):  # Two toes
             x = s * points[3][0] + side * 0.0165
             z = points[3][2]
@@ -185,7 +185,7 @@ def weights(v):
     w = np.zeros((len(v), len(BONES)))
     at = NAMES.index
     near = {'body': np.minimum(torso(v), 0.6 * skull(v) + 0.4 * np.abs(skull(v)))}
-    for name, (points, s, _) in LEGS.items():
+    for name, (points, s) in LEGS.items():
         for i, part in enumerate(PARTS): near[name + part] = leg(v, points, s, i) + (0.010 if i == 0 else 0)
     d = np.stack([near.get(n, np.full(len(v), 9.0)) for n in NAMES], 1)
     pull = np.exp(-(d - d.min(1)[:, None]) / 0.014)
@@ -311,14 +311,20 @@ def turn(v, a):
     return np.array([v[0] * c - v[1] * s, v[0] * s + v[1] * c])
 
 
-def walk(frames=32):
-    """Keys for every bone: turn about x, and how far the body rides up and down"""
+def gait(title, speed, cycle, grounded, landing, lift, bob, pitch, head, behind=0, frames=32):
+    """
+    Keys for every bone: turn about x, and how far the body rides up and down.
+    cycle: seconds for one full step of all four legs. grounded: share of it a hoof is on the ground.
+    behind: how far back the hind feet land.
+    landing: when each hoof lands. lift: how high the toes swing. bob, pitch, head: of the body and head over the cycle.
+    """
     times = np.arange(frames + 1) / frames
-    stride = WALK_SPEED * CYCLE * GROUNDED
-    bob = lambda t: -0.010 + 0.007 * np.cos(4 * np.pi * (t - 0.06))
+    stride = speed * cycle * grounded
+    middle = BONES[0][2][1:]
     turns = {n: np.zeros(frames + 1) for n in NAMES}
     worst = 0
-    for name, (points, _, lands) in LEGS.items():
+    for name, (points, _) in LEGS.items():
+        lands = landing[name]
         front = points is FRONT
         rest = [q[1:] for q in points]
         hoof = rest[3] - rest[4]  # Toe to fetlock
@@ -326,21 +332,21 @@ def walk(frames=32):
         angle = lambda a, b: np.arctan2(b[1] - a[1], b[0] - a[0])
         for k, t in enumerate(times):
             u = (t - lands) % 1
-            if u < GROUNDED:
-                g = u / GROUNDED
+            if u < grounded:
+                g = u / grounded
                 toe = np.array([0, stride * (0.5 - g)])
                 roll, flex = 0.62 * max(0, (g - 0.72) / 0.28) ** 2, 0
             else:
-                g = (u - GROUNDED) / (1 - GROUNDED)
+                g = (u - grounded) / (1 - grounded)
                 # Leaves and meets the ground at the speed of the ground
-                slip = -stride / GROUNDED * (1 - GROUNDED)
+                slip = -stride / grounded * (1 - grounded)
                 z = (2 * g ** 3 - 3 * g ** 2 + 1) * -stride / 2 + (g ** 3 - 2 * g ** 2 + g) * slip + (3 * g ** 2 - 2 * g ** 3) * stride / 2 + (g ** 3 - g ** 2) * slip
-                toe = np.array([0.055 * np.sin(np.pi * g ** 0.8) ** 1.3, z])
+                toe = np.array([lift * np.sin(np.pi * g ** 0.8) ** 1.3, z])
                 roll = 0.62 * (1 - g) ** 1.5 * (1 + 3.2 * g) * (1 - g ** 4)
                 flex = np.sin(np.pi * min(1, g * 1.12)) ** 1.4 if g * 1.12 < 1 else 0
-            toe = rest[4] + toe
+            toe = rest[4] + toe - np.array([0, 0 if front else behind])
             fetlock = toe + turn(hoof, roll)
-            top = rest[0] + np.array([bob(t), 0])
+            top = middle + turn(rest[0] - middle, pitch(t)) + np.array([bob(t), 0])
             swing = wrap(angle(top, fetlock) - angle(rest[0], rest[3]))
             cannon = (swing if front else 0.55 * swing + 0.35 * roll) + flex * (0.95 if front else 0.45)
             wrist = fetlock - turn(rest[3] - rest[2], cannon)
@@ -351,18 +357,46 @@ def walk(frames=32):
             first = angle(top, wrist) + bend * (1 if front else -1)
             knee = top + upper * np.array([np.cos(first), np.sin(first)])
             world = [first - angle(rest[0], rest[1]), angle(knee, wrist) - angle(rest[1], rest[2]), cannon, roll]
-            last = 0
+            last = pitch(t)
             for part, a in zip(PARTS, world):
                 turns[name + part][k] = wrap(a - last)
                 last = a
     beat = 4 * np.pi * times
-    turns['head'] = 0.10 + 0.045 * np.sin(beat + 0.6)  # Carried low, nodding with the front feet
+    turns['body'] = pitch(times)
+    turns['head'] = head(times)
     turns['tail'] = 0.10 * np.sin(beat)
     turns['earL'] = 0.10 * np.sin(beat + 1.4)
     turns['earR'] = 0.10 * np.sin(beat + 2.2)
-    print('walk: stride', round(stride, 3), 'm, legs over-reach by', round(float(worst) * 1000, 1), 'mm')
-    spin = {n: np.stack([np.sin(a / 2), 0 * a, 0 * a, np.cos(a / 2)], 1) for n, a in turns.items() if n != 'body'}
-    return 'walk', times * CYCLE, spin, {'body': BONES[0][2] + np.outer(bob(times), V(0, 1, 0))}
+    print(title + ': stride', round(stride, 3), 'm, legs over-reach by', round(float(worst) * 1000, 1), 'mm')
+    spin = {n: np.stack([np.sin(a / 2), 0 * a, 0 * a, np.cos(a / 2)], 1) for n, a in turns.items()}
+    return title, times * cycle, spin, {'body': BONES[0][2] + np.outer(bob(times), V(0, 1, 0))}
+
+
+def walk():
+    return gait('walk', WALK_SPEED, 0.78, 0.62, dict(backL=0.0, frontL=0.25, backR=0.5, frontR=0.75), 0.055,
+                bob=lambda t: -0.010 + 0.007 * np.cos(4 * np.pi * (t - 0.06)),
+                pitch=lambda t: 0 * t,
+                head=lambda t: 0.10 + 0.045 * np.sin(4 * np.pi * t + 0.6))  # Carried low, nodding with the front feet
+
+
+def run():
+    """A gallop: hind feet, then front feet, then all four in the air, with the body rocking over them"""
+    rock = lambda t: 0.07 * np.sin(2 * np.pi * (t + 0.02))
+    return gait('run', RUN_SPEED, 0.40, 0.26, dict(backL=0.0, backR=0.11, frontL=0.43, frontR=0.55), 0.10,
+                bob=lambda t: -0.018 + 0.026 * np.cos(2 * np.pi * (t - 0.93)),
+                pitch=rock,
+                behind=0.07, head=lambda t: -0.02 - 0.8 * rock(t))  # Held level
+
+
+def down():
+    """Lying dead, legs loose. The sim lays the body on its side."""
+    pose = {'head': 0.30, 'tail': -0.25, 'earL': 0.25, 'earR': -0.15,
+            'frontLUpper': 0.30, 'frontLLower': 0.20, 'frontLCannon': 0.55, 'frontLHoof': 0.35,
+            'frontRUpper': -0.12, 'frontRLower': 0.25, 'frontRCannon': 0.25, 'frontRHoof': 0.30,
+            'backLUpper': 0.38, 'backLLower': -0.20, 'backLCannon': 0.10, 'backLHoof': 0.35,
+            'backRUpper': 0.10, 'backRLower': -0.30, 'backRCannon': 0.35, 'backRHoof': 0.25}
+    spin = {n: np.array([[np.sin(pose.get(n, 0) / 2), 0, 0, np.cos(pose.get(n, 0) / 2)]] * 2) for n in NAMES}
+    return 'down', np.array([0.0, 1.0]), spin, {'body': np.array([BONES[0][2]] * 2)}
 
 
 # ---- File ----
@@ -432,12 +466,12 @@ def shells(run):
     jobs = [('body', torso, lo, hi, 0.030, 300), ('head', head_shell, lo, hi, 0.020, 320)]
     for s, name in ((1, 'earL'), (-1, 'earR')):
         jobs.append((name, EARS[s], V(s * 0.09 - 0.08, 0.58, 0.48), V(s * 0.09 + 0.08, 0.80, 0.62), 0.009, 36))
-    for name, (points, s, _) in LEGS.items():
+    for name, (points, s) in LEGS.items():
         for i, part in enumerate(PARTS[:3]):
             a, b = points[i] * V(s, 1, 1), points[i + 1] * V(s, 1, 1)
             jobs.append((name + part, Piece(points, s, i), np.minimum(a, b) - 0.17, np.maximum(a, b) + 0.17, 0.014, (110, 44, 36)[i]))
     out = list(run.map(shell, jobs))
-    for name, (points, s, _) in LEGS.items():
+    for name, (points, s) in LEGS.items():
         x, z = s * points[3][0], points[3][2] + 0.026
         box = np.array([(x + i * 0.038, j, z + k * 0.046) for i in (-1, 1) for j in (0, 0.075) for k in (-1, 1)])
         out.append((name + 'Hoof', box, np.array([(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1), (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)])))
@@ -492,13 +526,13 @@ def dress(v, f, hair):
 
 
 def main():
-    with ProcessPoolExecutor(4) as run:
-        skin = run.submit(hide)
-        hit = shells(run)
+    with ProcessPoolExecutor(4) as pool:
+        skin = pool.submit(hide)
+        hit = shells(pool)
         v, f, far_v, far_f = skin.result()
-        near, far = run.submit(dress, v, f, 15000), run.submit(dress, far_v, far_f, 0)
+        near, far = pool.submit(dress, v, f, 15000), pool.submit(dress, far_v, far_f, 0)
         near, far = near.result(), far.result()
-    write(OUT, BONES, [('near', *near), ('far', *far)], hit, [walk()])
+    write(OUT, BONES, [('near', *near), ('far', *far)], hit, [walk(), run(), down()])
     print('wrote', OUT.name, OUT.stat().st_size // 1024, 'KB; near', len(near[3]), 'far', len(far[3]), 'hit', sum(len(h[2]) for h in hit), 'triangles in', len(hit), 'shells; height', round(float(v[:, 1].max()), 3), 'length',
           round(float(v[:, 2].max() - v[:, 2].min()), 3))
 

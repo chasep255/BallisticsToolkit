@@ -8,7 +8,7 @@
  * has landed. This follows those paths over the real terrain. Runs in a worker, since it
  * takes a good part of a second.
  *
- * In:  {path: Float32Array of x, y, z, speed, time per point, land, ear: [x, y, z], c, rate, seed}
+ * In:  {path: Float32Array of x, y, z, speed, time per point, bullet: {diameter, length}, land, ear: [x, y, z], c, rate, seed}
  *      land: {heights: Float32Array, columns, rows, x, z, step}, rows running downrange (-z)
  * Out: {left, right: Float32Array}, starting at the moment of the shot. Empty if subsonic.
  * SI units throughout.
@@ -19,6 +19,14 @@ const RAYS_PER_M = 5;
 const REACH = 900; // m from the bullet to the ground it strikes
 const GAIN = 140; // Sets the crack against the rifle recording
 const BANDS = 8;
+
+// Whitham's far field: an N-wave's pressure goes with (M^2 - 1)^(1/8) d / l^(1/4) / r^(3/4), and it
+// lasts 1.82 M d r^(1/4) / (c (M^2 - 1)^(3/8) l^(1/4)). GAIN and WAVE_S are set for this bullet.
+const USUAL = {
+  diameter: 0.0067, // m
+  length: 0.0356 // m
+};
+const WAVE_S = 0.00011; // s, at Mach 2.3 and a meter away
 
 let land = null;
 
@@ -80,7 +88,7 @@ function soften(x, hz, rate)
   }
 }
 
-function render({ path, ear, c, rate, seed })
+function render({ path, bullet, ear, c, rate, seed })
 {
   // Small seeded generator, so a take can be repeated
   let state = seed >>> 0;
@@ -94,6 +102,7 @@ function render({ path, ear, c, rate, seed })
   const bell = () => Math.sqrt(-2 * Math.log(uni() + 1e-12)) * Math.cos(2 * Math.PI * uni());
 
   const total = Math.floor(LONGEST * rate);
+  const girth = bullet.diameter / USUAL.diameter / Math.pow(bullet.length / USUAL.length, 0.25);
   const lanes = new Array(BANDS * 2);
   let last = 0;
 
@@ -118,7 +127,9 @@ function render({ path, ear, c, rate, seed })
       uz = dy * sx;
     const along = 1 / mach,
       out = Math.sqrt(1 - along * along); // The shock leaves square to the cone
-    const strength = Math.pow(mach * mach - 1, 0.125);
+    const over = mach * mach - 1;
+    const strength = girth * Math.pow(over, 0.125);
+    const lasts = WAVE_S * 1.6 * girth * (mach / Math.pow(over, 0.375)) / 1.332; // 1.6: sharper than this is lost at this sample rate
 
     const rays = Math.floor(length * RAYS_PER_M + uni());
     for (let n = 0; n < rays; n++)
@@ -167,7 +178,7 @@ function render({ path, ear, c, rate, seed })
 
       // Lanes hold sound that has crossed 8, 16, 32... meters of air
       const lane = Math.floor(Math.min(Math.max(Math.log2(Math.max(air, 8) / 8), 0), BANDS - 1.001) + uni());
-      const width = Math.max(4, 0.00018 * Math.pow(r + 1, 0.25) * rate); // N-wave, longer as it spreads
+      const width = Math.max(4, lasts * Math.pow(r + 1, 0.25) * rate); // N-wave, longer as it spreads
       const w = Math.floor(width);
       // By the time it lands a ray stands for a whole patch of ground, whose near and far
       // edges answer at different times. Some of it bounces about before coming home, and some

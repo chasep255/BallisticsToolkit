@@ -86,15 +86,6 @@
         </select>
       </div>
       <div class="param-item">
-        <label for="recoilPreset" title="Recoil effect intensity - aim kick and settle on firing">Recoil</label>
-        <select id="recoilPreset" title="Recoil effect intensity - aim kick and settle on firing">
-          <option value="None">None</option>
-          <option value="Light" selected>Light</option>
-          <option value="Medium">Medium</option>
-          <option value="Heavy">Heavy</option>
-        </select>
-      </div>
-      <div class="param-item">
         <label for="quality" title="How much work the graphics do. Auto starts from your hardware and steps down if the frame rate drops. Ballistics are the same at every level.">Graphics</label>
         <select id="quality" title="How much work the graphics do. Auto starts from your hardware and steps down if the frame rate drops. Ballistics are the same at every level.">
           <option value="auto" selected>Auto</option>
@@ -143,7 +134,7 @@
       </div>
       <div class="param-item">
         <label for="weight" title="Bullet weight in grains">Wt (gr)</label>
-        <input type="number" id="weight" value="140" step="1" min="10" max="1000" title="Bullet weight in grains">
+        <input type="number" id="weight" value="140" step="1" min="10" max="2000" title="Bullet weight in grains">
       </div>
       <div class="param-item">
         <label for="length" title="Bullet length in inches">Len (in)</label>
@@ -151,7 +142,7 @@
       </div>
       <div class="param-item">
         <label for="twist" title="Barrel twist rate in inches per turn; positive = right-hand, negative = left-hand (e.g., 8 for 1:8 twist)">Twist (in/turn)</label>
-        <input type="number" id="twist" value="8.0" step="0.1" min="-20" max="20" title="Barrel twist rate in inches per turn; positive = right-hand, negative = left-hand (e.g., 8 for 1:8 twist)">
+        <input type="number" id="twist" value="8.0" step="0.1" min="-30" max="30" title="Barrel twist rate in inches per turn; positive = right-hand, negative = left-hand (e.g., 8 for 1:8 twist)">
       </div>
       <div class="param-item">
         <label for="mvSd" title="Muzzle velocity variation in fps - typical values: 5-15 fps">MV σ (fps)</label>
@@ -168,6 +159,15 @@
       <div class="param-item">
         <label for="scopeHeight" title="Scope height above bore in inches">Scope Ht (in)</label>
         <input type="number" id="scopeHeight" value="2.0" step="0.1" min="0.5" max="10.0" title="Scope height above bore in inches">
+      </div>
+      <div class="param-item">
+        <label for="recoilPreset" title="How hard each shot kicks the aim. Picked with the load, change it if you like.">Recoil</label>
+        <select id="recoilPreset" title="How hard each shot kicks the aim. Picked with the load, change it if you like.">
+          <option value="None">None</option>
+          <option value="Light" selected>Light</option>
+          <option value="Medium">Medium</option>
+          <option value="Heavy">Heavy</option>
+        </select>
       </div>
       </div>
     </section>
@@ -297,47 +297,66 @@
             Multiple target racks positioned from 50 to 1760 yards (1 mile) with various target sizes and configurations. Targets include both rectangular and oval shapes with sizes ranging from 1" chips up to large ~6‑ft gongs, roughly spanning 0.5–2+ MOA depending on distance and rack configuration.<br><br>
             
             <strong>Reactive Targets:</strong><br>
-            - <strong>Texas Star</strong> (150 and 300 yd): five plates on a free wheel. A plate you hit drops off, which leaves the wheel out of balance and swinging<br>
-            - <strong>Dueling Tree</strong> (150 yd): six paddles that swing round the post to the other side when hit<br>
-            - <strong>Plate Rack</strong> (300 yd): six plates on a bottom hinge that fall flat<br>
+            - <strong>Texas Star</strong> (150 and 300 yd): five plates on a free wheel. A plate you hit drops off, which leaves the wheel out of balance and swinging. A .22 is too light to knock one off<br>
+            - <strong>Dueling Tree</strong> (150 yd): six paddles that swing round the post to the other side when hit. A .22 cannot push one over, and the biggest rounds can send one all the way round and back<br>
+            - <strong>Plate Rack</strong> (300 yd): six plates on a bottom hinge that fall flat. A spring catch holds them up, so a .22 only rattles them. A .50 BMG slams one down so hard that it bounces back up, and it may stay up or topple again<br>
             - <strong>Spinner</strong> (400 yd): a big plate below and a small one above on one pivot. One hit only rocks it; time several to send it over the top<br>
-            - Plates that drop or fall come back after 20 seconds<br><br>
+            - Plates that drop, fall, or break come back after 20 seconds<br><br>
             <strong>Target Physics:</strong><br>
             - Hanging targets swing from two chains in a V (damped springs: 10,000 N/m, 200 N·s/m damping)<br>
             - Chains cannot pass through each other: a spinning plate winds them up, and they unwind again<br>
-            - Bullet impacts transfer momentum to targets<br>
+            - Bullet impacts transfer momentum to targets, so the load you pick and the speed it has left both matter<br>
             - Center hits cause mostly linear motion; edge hits create rotation<br>
-            - Smaller targets respond more dramatically than larger ones<br><br>
+            - Smaller targets respond more dramatically than larger ones<br>
+            - The most powerful rounds can rip a target off one or both chains, or tear a falling plate or paddle off its hinge<br>
+            - A bullet with enough energy left for its diameter punches a hole through a plate and flies on, slower. If it is big enough for the plate, cracks run from the hole to the edges and the plate breaks. A big plate is only left with a hole<br>
+            - Fast bullets splash to pieces on steel. A slow one, like a .22 LR much past 50 yards, flattens and drops or bounces off instead<br>
+            - Chains can be hit too, but it counts as a miss. A .22 LR only rattles one, most rifle rounds can cut it at the link they hit, and the plate is left swinging from the other. It is hung up again after 20 seconds<br><br>
             <strong>Terrain:</strong><br>
-            - The range is hilly, so targets sit above or below you. The ground and the berms stop bullets<br>
+            - The range is hilly, so targets sit above or below you. The ground and the berms stop most bullets<br>
+            - Now and then a bullet that lands at a shallow angle skips off the ground and flies on, slower, tumbling, and off to one side. Light bullets like a .22 LR rarely do. Near the crest of a berm it can break out the far side<br>
+            - Sign boards and posts, flags, and wind socks let bullets through, a little off line and a little slower. A light, slow bullet is turned the most, and cloth turns it far less than wood<br>
+            - A rifle round hitting a steel frame or flag pole squarely goes through the tube. Near the edge it glances off, and a .22 LR never gets in. Either way it turns toward the side it struck: hit the right side of a post and it goes right<br>
+            - Dust, splatter, and marks grow with the energy the bullet lands with<br>
             - Bullets leave marks: bare metal on plates, craters in the berms, and holes in the signs. Read them to correct your next shot. They clear when you restart, and a reactive plate gets fresh paint when it resets<br><br>
             <strong>Bullet Trace:</strong><br>
             - The wake behind the bullet shows as a brief ripple in the air. It drifts with the same wind that pushes the bullet, so watch which way it bends<br>
+            - Bigger bullets leave a wider, stronger trace. It turns faint once the bullet drops below the speed of sound<br>
             - Every bullet in the air has its own trace, up to the latest 8<br><br>
             <strong>Sound:</strong><br>
-            - Hits arrive at the speed of sound, quieter and duller with distance. Bigger plates sound deeper and longer<br>
-            - A soft thud instead of a clank means dirt. It is too quiet to hear far away<br>
-            - The roll after the shot is the bullet's sonic crack coming back off the ground and hills. It dies away once the bullet stops, or drops below the speed of sound<br><br>
+            - Hits arrive at the speed of sound, quieter and duller with distance. Bigger plates sound deeper and longer, and heavier hits are louder. A plate that breaks only clanks. Hits on animals and zombies are a short, wet smack<br>
+            - Chains rattle, or crack when they are cut. Steel tube clanks, and signs knock. A bullet glancing off steel whines away at the rate it spins<br>
+            - The muzzle blast follows the load: a light pop for a .22, a heavy boom for a .50<br>
+            - A dull thud instead of a clank means dirt, and a deeper one means a berm. Both are too quiet to hear far away<br>
+            - The roll after the shot is the bullet's sonic crack coming back off the ground and hills. Its strength and depth follow the bullet's diameter, length, and speed (Whitham's formula). It dies away once the bullet stops, or drops below the speed of sound, after the last of it has had time to reach you. Subsonic loads have none<br><br>
             <strong>Hunting Mode:</strong><br>
             - Enable via the "Hogs", "Prairie Dogs", and "Zombies" checkboxes in settings<br>
-            - They come and go as soon as you change the checkbox<br><br>
+            - They come and go as soon as you change the checkbox<br>
+            - What a hit does depends on the energy the bullet has left and where it lands. A bullet with enough left goes on through and can hit what is behind<br>
+            - Your own numbers work the same way as the presets: only the bullet's weight, diameter, length, and speed count<br>
+            - The 20 mm Vulcan is there for fun. It fires single practice rounds, with close to three times the energy of the .50 BMG<br><br>
             
             <strong>Prairie Dogs:</strong><br>
             - Scattered from 100 to 1000 yards, approximately 16 inches tall<br>
             - Randomly pop up and down (roughly 30% up, 70% down)<br>
             - Raised lasts 5–35 seconds and lowered lasts 15–75 seconds before changing<br>
-            - When hit: quick upward jump + red mist effect, respawn after ~1 minute<br><br>
+            - A .22 knocks one over, a 6.5 throws it into the air, and a .50 sends it flying, usually in pieces. A new one comes up after about a minute<br><br>
             
             <strong>Boars:</strong><br>
             - Spawn randomly between 150 and 1200 yards<br>
             - Walk randomly across the range, avoiding obstacles. They differ in size, color, and pace<br>
             - The hit area follows the body, head, and each leg as it walks, so a shot under the belly is a miss<br>
-            - When hit: fall over, fade out, and respawn at new random locations<br><br>
+            - A rifle hit to the head or behind the shoulder usually drops one. A poor hit makes it bolt in a new direction, and a badly hurt one falls after a few seconds. A .22 takes several hits, or two or three in the head<br>
+            - Over the top on purpose: a rifle takes off the leg or head it hits and sometimes blows the whole hog apart, and a .50 or 20 mm usually does, or throws it into the air. Farther out, the bullet has less energy left and does less<br>
+            - Downed boars fade out and respawn at new random locations<br><br>
 
             <strong>Zombies:</strong><br>
             - Cartoon gore with green blood. Turn them off with the checkbox<br>
             - Climb out of the ground between 150 and 800 yards and shamble toward you, around the racks and berms<br>
-            - Any hit puts one down. Heads, arms, and legs come off where they are hit, and sometimes the whole zombie blows apart<br>
+            - One body hit from a centerfire rifle nearly always puts one down. A .22 takes three or four, or one in the head<br>
+            - Heads, arms, and legs come off where they are hit. One can keep coming without an arm, but not without a leg<br>
+            - One that survives a hit gets angry: it breaks into a run and keeps changing direction<br>
+            - The bigger the round, the more often the whole zombie blows apart<br>
             - Any that get within 50 yards fade out and start over downrange<br>
           </div>
         </div>
@@ -380,7 +399,7 @@
             - HUD displays dial values in the selected units<br><br>
 
             <strong>Recoil Effect:</strong><br>
-            - Toggle via dropdown in the settings (None/Light/Medium/Heavy)<br>
+            - Picking a load under Ballistics also picks its recoil, from None for the .22 LR to Heavy for the .375 CheyTac and up. Change it there if you like<br>
             - When enabled, each shot kicks the scope aim in a random direction (within a 15° cone, mostly upward)<br>
             - After the kick, the aim settles to a reduced offset; you must manually return to target<br>
             - None: No recoil effect<br>
@@ -496,7 +515,7 @@
             <strong>Entertainment/Educational Simulation:</strong> This is a shooting simulation game. While it uses physics-based ballistic calculations, it is designed for entertainment and learning, not for generating real-world firing data.<br><br>
             <strong>Ballistics Model:</strong> Uses a modified point-mass trajectory with spin drift and crosswind jump based on Bryan Litz's empirical formulas. These are widely-used approximations and may differ from real-world behavior. Because the wind field varies down the range, the crosswind jump is applied continuously as the wind the bullet sees changes. A uniform wind reproduces Litz's published muzzle figure; applying it to downrange wind changes is our own engineering extension, not a published or experimentally validated result.<br><br>
             <strong>Wind Model:</strong> 2D curl-noise field (with gust and turbulence presets) provides plausible horizontal patterns for gameplay. It takes no account of the hills, and has no thermal updrafts.<br><br>
-            <strong>Target Physics:</strong> Simplified rigid-body response for visual feedback. Real steel targets may behave differently based on mounting, material, and wear.<br><br>
+            <strong>Target Physics:</strong> Simplified rigid-body response for visual feedback. Real steel targets may behave differently based on mounting, material, and wear. Damage to animals and zombies is a game rule based on energy, not a guide to what a cartridge does to game.<br><br>
             <strong>Full Disclaimers:</strong> See the <a href="../terms.html">Terms of Service</a> for complete information.
           </div>
         </div>

@@ -11,6 +11,19 @@ import
 from './Environment.js';
 import
 {
+  cutsChain,
+  damageOf
+}
+from './Impact.js';
+import
+{
+  LooseSteel,
+  Rope,
+  ShardFactory
+}
+from './LooseSteel.js';
+import
+{
   SHADOW_LAYER
 }
 from './RackShadows.js';
@@ -45,6 +58,16 @@ const LUG_HEIGHT = 0.012,
 // How far from the twist axis a chain rides when the pair is wound together. Matches
 // CHAIN_TOUCH_RADIUS in steel_target.h, so what is drawn is what the physics does.
 const CHAIN_TOUCH_RADIUS = 0.015;
+const RESET_SECONDS = 20; // Until a plate that came off is back
+const GROW_S = 0.3; // It appears over this long
+const STEP_S = 1 / 240;
+
+const UP = new THREE.Vector3(0, 1, 0),
+  RIGHT = new THREE.Vector3(1, 0, 0),
+  _along = new THREE.Vector3(),
+  _x = new THREE.Vector3(),
+  _z = new THREE.Vector3(),
+  _turn = new THREE.Quaternion();
 
 /**
  * Wrapper class for C++ SteelTarget physics object.
@@ -87,6 +110,8 @@ export class SteelTarget
     if (width === undefined || width === null) throw new Error('Width is required');
     if (height === undefined || height === null) throw new Error('Height is required');
     this.width = Math.max(width, height); // Meters, for the sound of a hit
+    this.halfWidth = width / 2;
+    this.halfHeight = height / 2;
     this.paint = {
       r: 255,
       g: 40,
@@ -98,6 +123,7 @@ export class SteelTarget
     this.scene = scene;
     this.outwardOffset = outwardOffset;
     this.isOval = isOval;
+    this.thickness = thickness;
 
     // Target index in merged geometry (assigned by factory)
     this.targetIndex = null;
@@ -171,10 +197,211 @@ export class SteelTarget
         rest: hangs,
         links,
         lug: THREE.MathUtils.clamp(hangs - links * LINK_PITCH, LUG_LOWEST, LUG_HIGHEST),
-        firstLink: null // Assigned by factory
+        firstLink: null, // Assigned by factory
+        rattle: 0, // How hard it is shaking from a hit, 1 = a lot
+        collider: null, // Handle in the impact detector
+        parted: null // {link, upper, lower} once it broke: which link went, and a Rope for each piece
       });
       anchor.worldFixed.delete();
     }
+
+    this.home = this.readMotion(new LooseSteel(this.width / 2, thickness, this.steelTarget.getMass())); // Hanging straight
+
+    // Once a chain has given way: the plate as LooseSteel, until it is hung up again
+    this.loose = null;
+    this.broken = false; // In pieces, see ShardFactory
+    this.resetIn = 0;
+    this.size = 1;
+  }
+
+  /** Move btk's plate to where LooseSteel says it is */
+  setMotion({ position, turn, velocity, spin })
+  {
+    const btk = window.btk;
+    const v = [position, velocity, spin].map(from => new btk.Vector3D(from.x, from.y, from.z)),
+      q = new btk.Quaternion();
+    Object.assign(q, { w: turn.w, x: turn.x, y: turn.y, z: turn.z });
+    this.steelTarget.setMotion(v[0], q, v[1], v[2]);
+    [...v, q].forEach(value => value.delete());
+  }
+
+  /** Read btk's plate into a LooseSteel */
+  readMotion(into)
+  {
+    const s = this.steelTarget;
+    for (const [to, from] of [
+        [into.position, s.getCenterOfMass()],
+        [into.velocity, s.getVelocity()],
+        [into.spin, s.getAngularVelocity()]
+      ])
+    {
+      to.set(from.x, from.y, from.z);
+      from.delete();
+    }
+    const q = s.getOrientation();
+    into.turn.set(q.x, q.y, q.z, q.w).normalize();
+    q.delete();
+    return into;
+  }
+
+  /** From here on LooseSteel moves the plate, until it is hung up again */
+  comeLoose()
+  {
+    this.loose = this.readMotion(new LooseSteel(this.width / 2, this.thickness, this.steelTarget.getMass()));
+    this.resetIn = RESET_SECONDS;
+  }
+
+  /** Where a chain is fastened to a plate that is loose */
+  lugOf(chain)
+  {
+    const { position, turn } = this.loose;
+    return new THREE.Vector3(chain.local.x, chain.local.y + chain.lug, chain.local.z).applyQuaternion(turn).add(position);
+  }
+
+  /**
+   * A chain breaks at one link
+   * @param {Object} chain - One of this.chains
+   * @param {number} whip - m/s the broken ends fly off at
+   * @param {THREE.Vector3} [point] - Where it was hit. Without one, any link may go.
+   */
+  letGo(chain, whip, point = null)
+  {
+    const lug = this.lugOf(chain),
+      along = _along.subVectors(chain.top, lug);
+    const share = point ? _x.subVectors(point, lug).dot(along) / along.lengthSq() : Math.random();
+    const link = THREE.MathUtils.clamp(Math.floor(share * chain.links), 0, chain.links - 1);
+    const points = Array.from({ length: chain.links + 1 }, (_, i) => new THREE.Vector3().lerpVectors(lug, chain.top, i / chain.links));
+    const fly = () => new THREE.Vector3((Math.random() - 0.5) * whip, 0, -whip * (0.6 + 0.4 * Math.random()));
+    chain.rattle = 0;
+    chain.parted = {
+      link,
+      side: Math.random() < 0.5 ? -1 : 1, // Of the plate the lower piece falls down
+      lower: new Rope(points.slice(0, link + 1).reverse(), LINK_PITCH, fly()),
+      upper: new Rope(points.slice(link + 1), LINK_PITCH, fly())
+    };
+    SteelTargetFactory.impactDetector?.setColliderEnabled(chain.collider, false);
+  }
+
+  /**
+   * A bullet strikes one of the chains, which breaks or only rattles
+   * @param {Object} chain - One of this.chains
+   * @param {Object} strike - From strikeOf()
+   * @param {THREE.Vector3} point - Where
+   */
+  hitChain(chain, strike, point)
+  {
+    SteelTargetFactory._moveToMoving(this);
+    if (!cutsChain(strike))
+    {
+      chain.rattle = Math.min(1, 0.35 + strike.momentum / 10);
+      return false;
+    }
+    if (!this.loose) this.comeLoose();
+    this.loose.quiet = 0;
+    this.letGo(chain, Math.min(7, 2 + strike.momentum / 4), point);
+    return true;
+  }
+
+  /**
+   * The hit was too much for a chain, or for the plate
+   * @param {Object} damage - From damageOf()
+   * @param {THREE.Vector3} point - Where it was hit
+   * @param {Object} strike - From strikeOf()
+   */
+  comeApart(damage, point, strike)
+  {
+    const size = this.steelTarget.getDimensions();
+    const width = size.x,
+      height = size.y,
+      thickness = size.z;
+    size.delete();
+    this.comeLoose();
+    // The chain nearer the hit goes, and often the other with it
+    const near = this.chains[0].top.distanceTo(point) < this.chains[1].top.distanceTo(point) ? 0 : 1;
+    const both = damage.kind === 'shatter' || Math.random() < 0.4;
+    // It whips away with the plate that tore it
+    const whip = Math.min(9, 2 + 0.8 * this.loose.velocity.length());
+    this.chains.forEach((chain, i) =>
+    {
+      if (both || i === near) this.letGo(chain, whip);
+    });
+    if (damage.kind !== 'shatter') return;
+    ShardFactory.shatter(
+    {
+      position: this.loose.position,
+      turn: this.loose.turn,
+      velocity: this.loose.velocity,
+      width,
+      height,
+      thickness,
+      mass: this.loose.mass,
+      oval: this.isOval
+    },
+    {
+      material: (this.isOval ? SteelTargetFactory.ovalInstancedMesh : SteelTargetFactory.rectInstancedMesh).material,
+      layer: this.targetIndex
+    }, point, strike, damage.reach, RESET_SECONDS);
+    this.broken = true;
+    this.size = 0;
+    this.loose.position.y = -1000; // Out of the way of bullets
+    this.setMotion(this.loose);
+  }
+
+  /** Swing from the chain that is left, or fall, and after a while hang there again as new */
+  stepLoose(dt)
+  {
+    const plate = this.loose;
+    this.resetIn -= dt;
+    if (this.resetIn <= 0)
+    {
+      this.loose = null;
+      this.broken = false;
+      this.size = 0.02;
+      for (const chain of this.chains)
+      {
+        chain.parted = null;
+        SteelTargetFactory.impactDetector?.setColliderEnabled(chain.collider, true);
+      }
+      this.setMotion(this.home);
+      this.steelTarget.clearImpacts();
+      this.updateTexture();
+      return;
+    }
+    const steps = Math.max(1, Math.ceil(dt / STEP_S)),
+      h = dt / steps;
+    const ropes = () =>
+    {
+      for (const { parted, top, local, lug } of this.chains)
+      {
+        if (!parted) continue;
+        parted.upper.step(h, top, ShardFactory.surface);
+        if (this.broken) parted.lower.step(h, null, ShardFactory.surface);
+        else parted.lower.step(h, this.lugOf({ local, lug }), ShardFactory.surface, point => this.clearOf(point, parted.side));
+      }
+    };
+    const held = this.chains.filter(chain => !chain.parted);
+    const still = this.broken || (held.length === 0 && plate.quiet >= 0.4);
+    for (let i = 0; i < steps; i++)
+    {
+      if (!still)
+      {
+        plate.fall(h, ShardFactory.surface);
+        for (const chain of held) plate.hang(h, chain.local, chain.top, chain.rest);
+      }
+      ropes();
+    }
+    if (!still) this.setMotion(plate);
+  }
+
+  /** Keep a point of a dangling chain out of the plate, on one side of it */
+  clearOf(point, side)
+  {
+    const { position, turn } = this.loose;
+    const at = _x.subVectors(point, position).applyQuaternion(_turn.copy(turn).invert());
+    const room = this.thickness / 2 + LINK_HALF_WIDTH;
+    if (Math.abs(at.x) > this.halfWidth || Math.abs(at.y) > this.halfHeight || at.z * side > room) return;
+    at.z = side * room;
+    point.copy(at.applyQuaternion(turn)).add(position);
   }
 
   /**
@@ -183,6 +410,7 @@ export class SteelTarget
    */
   isMoving()
   {
+    if (this.loose || this.size < 1 || this.chains.some(chain => chain.rattle > 0)) return true;
     return this.steelTarget ? this.steelTarget.isMoving() : false;
   }
 
@@ -193,6 +421,17 @@ export class SteelTarget
   stepPhysics(dt)
   {
     if (!this.steelTarget) return;
+    for (const chain of this.chains)
+    {
+      chain.rattle *= Math.exp(-3.5 * dt);
+      if (chain.rattle < 0.02) chain.rattle = 0;
+    }
+    if (this.loose)
+    {
+      this.stepLoose(dt);
+      return;
+    }
+    if (this.size < 1) this.size = Math.min(1, this.size + dt / GROW_S);
     this.steelTarget.timeStep(dt);
   }
 
@@ -223,6 +462,11 @@ export class SteelTarget
   {
     const mesh = SteelTargetFactory.chainMesh;
     if (!this.steelTarget || !mesh || this.chains.length !== 2) return;
+    if (this.loose)
+    {
+      this.updateTornChains(mesh);
+      return;
+    }
 
     const TOUCH = CHAIN_TOUCH_RADIUS;
     const turn = this.steelTarget.getOrientation();
@@ -250,12 +494,7 @@ export class SteelTarget
 
     const at = new THREE.Vector3(),
       last = new THREE.Vector3(),
-      a = new THREE.Vector3(),
-      along = new THREE.Vector3(),
-      x = new THREE.Vector3(),
-      z = new THREE.Vector3(),
-      right = new THREE.Vector3(1, 0, 0);
-    const matrix = SteelTargetFactory._matrix;
+      a = new THREE.Vector3();
     this.chains.forEach((chain, c) =>
     {
       const from = bottoms[c];
@@ -264,14 +503,16 @@ export class SteelTarget
       const out = chain.top.clone().sub(middleHigh);
       const topAngle = Math.atan2(-out.z, out.x);
       const start = from.clone().sub(middleLow);
+      const shake = chain.rattle * 0.03 * Math.sin(performance.now() * 0.075);
       last.copy(from);
+      this.aimCollider(chain, from);
       for (let i = 0; i < chain.links; i++)
       {
         const t = (i + 1) / chain.links;
         if (wound <= 0)
         {
           at.lerpVectors(from, chain.top, t);
-          at.z += bow * 4 * t * (1 - t);
+          at.z += bow * 4 * t * (1 - t) + shake * Math.sin(Math.PI * t);
         }
         else
         {
@@ -285,36 +526,123 @@ export class SteelTarget
           else at.lerpVectors(spoke(topAngle + way * angleHigh, a), out, (s - s1 - wound * TOUCH) / s3);
           at.add(a.lerpVectors(middleLow, middleHigh, t));
         }
-        along.subVectors(at, last);
-        const reach = along.length() / LINK_PITCH;
-        along.normalize();
-        z.crossVectors(right, along).normalize();
-        x.crossVectors(along, z);
-        // Every other link sits a quarter turn round, starting square to the ring on the plate
-        if (i % 2 === 0) matrix.makeBasis(z, along.multiplyScalar(reach), x.negate());
-        else matrix.makeBasis(x, along.multiplyScalar(reach), z);
-        matrix.setPosition(last.add(at).multiplyScalar(0.5));
-        mesh.setMatrixAt(chain.firstLink + i, matrix);
+        this.placeLink(mesh, chain, i, last, at);
         last.copy(at);
       }
-      // The ring welded to the plate, flat to it and half sunk in its edge
-      matrix.makeRotationFromQuaternion(facing);
-      matrix.setPosition(at.copy(from).addScaledVector(plateUp, -LINK_PITCH / 2));
-      mesh.setMatrixAt(chain.firstLink + chain.links, matrix);
+      this.placeRing(mesh, chain, from, facing, plateUp);
     });
     mesh.instanceMatrix.needsUpdate = true;
   }
 
+  /** Keep what bullets meet of a chain in line with what is drawn */
+  aimCollider(chain, lug)
+  {
+    if (chain.collider === null) return;
+    const along = _along.subVectors(chain.top, lug).normalize();
+    const turn = _turn.setFromUnitVectors(UP, along),
+      middle = _x.addVectors(chain.top, lug).multiplyScalar(0.5);
+    SteelTargetFactory.impactDetector.moveCollider(chain.collider, middle.x, middle.y, middle.z, turn.x, turn.y, turn.z, turn.w);
+  }
+
+  /** One link of a chain, counted from the plate, between two points */
+  placeLink(mesh, chain, i, from, to)
+  {
+    const along = _along.subVectors(to, from);
+    const reach = along.length() / LINK_PITCH;
+    along.normalize();
+    const z = _z.crossVectors(Math.abs(along.x) > 0.95 ? UP : RIGHT, along).normalize(),
+      x = _x.crossVectors(along, z);
+    // Every other link sits a quarter turn round, starting square to the ring on the plate
+    const matrix = SteelTargetFactory._matrix;
+    if (i % 2 === 0) matrix.makeBasis(z, along.multiplyScalar(reach), x.negate());
+    else matrix.makeBasis(x, along.multiplyScalar(reach), z);
+    matrix.setPosition(_x.addVectors(from, to).multiplyScalar(0.5));
+    mesh.setMatrixAt(chain.firstLink + i, matrix);
+  }
+
+  /** The ring welded to the plate, flat to it and half sunk in its edge */
+  placeRing(mesh, chain, lug, facing, plateUp)
+  {
+    const matrix = SteelTargetFactory._matrix;
+    matrix.makeRotationFromQuaternion(facing);
+    if (this.broken) matrix.makeScale(0, 0, 0);
+    matrix.setPosition(_x.copy(lug).addScaledVector(plateUp, -LINK_PITCH / 2));
+    mesh.setMatrixAt(chain.firstLink + chain.links, matrix);
+  }
+
+  /** Chains after one or both have let go of the plate */
+  updateTornChains(mesh)
+  {
+    const plate = this.loose;
+    const plateUp = new THREE.Vector3(0, 1, 0).applyQuaternion(plate.turn);
+    const last = new THREE.Vector3(),
+      at = new THREE.Vector3();
+    for (const chain of this.chains)
+    {
+      const lug = this.lugOf(chain);
+      if (chain.parted)
+      {
+        const { link, upper, lower } = chain.parted;
+        for (let i = 0; i < chain.links; i++)
+        {
+          if (i === link) mesh.setMatrixAt(chain.firstLink + i, SteelTargetFactory._matrix.makeScale(0, 0, 0));
+          else if (i < link) this.placeLink(mesh, chain, i, lower.points[link - i], lower.points[link - i - 1]);
+          else this.placeLink(mesh, chain, i, upper.points[i - link - 1], upper.points[i - link]);
+        }
+      }
+      else
+      {
+        this.aimCollider(chain, lug);
+        const long = chain.links * LINK_PITCH;
+        const slack = Math.sqrt(Math.max(0, 0.375 * lug.distanceTo(chain.top) * (long - lug.distanceTo(chain.top))));
+        last.copy(lug);
+        for (let i = 0; i < chain.links; i++)
+        {
+          const t = (i + 1) / chain.links; // 0 at the plate, 1 at the beam
+          at.lerpVectors(lug, chain.top, t);
+          at.y -= slack * 4 * t * (1 - t);
+          this.placeLink(mesh, chain, i, last, at);
+          last.copy(at);
+        }
+      }
+      this.placeRing(mesh, chain, lug, plate.turn, plateUp);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
   /**
-   * Apply bullet hit
-   * @param {btk.Bullet} bullet
+   * A bullet strikes
+   * @param {Object} bullet - btk.Bullet instance
+   * @param {Object} strike - From strikeOf()
    */
-  hit(bullet)
+  hit(bullet, strike)
   {
     if (!this.steelTarget) return;
+    const where = bullet.getPosition();
+    const point = new THREE.Vector3(where.x, where.y, where.z);
+    where.delete();
+    const turn = this.steelTarget.getOrientation(),
+      middle = this.steelTarget.getCenterOfMass();
+    const local = point.clone().sub(middle).applyQuaternion(new THREE.Quaternion(turn.x, turn.y, turn.z, turn.w).normalize().invert());
+    turn.delete();
+    middle.delete();
     this.steelTarget.hit(bullet);
+    if (strike.punch > 1) punchHole(this.steelTarget, local, 0.65 * strike.diameter, ATLAS_TILE_HEIGHT);
     this.updateTexture();
     SteelTargetFactory._moveToMoving(this);
+    if (this.loose)
+    {
+      this.readMotion(this.loose).quiet = 0;
+      return;
+    }
+    const damage = this.chains.length === 2 ? damageOf(strike,
+    {
+      mass: this.steelTarget.getMass(),
+      width: 2 * this.halfWidth,
+      height: 2 * this.halfHeight,
+      thickness: this.thickness
+    }) : null;
+    if (damage) this.comeApart(damage, point, strike);
   }
 
   /**
@@ -362,6 +690,37 @@ export class SteelTarget
 }
 
 /**
+ * Cut a hole in the picture of a plate, right through both faces. The alpha of its texture is the
+ * height of the surface, and nothing but a hole goes down to 0.
+ * @param {Object} steelTarget - btk.SteelTarget
+ * @param {THREE.Vector3} at - In the plate's own frame, m
+ * @param {number} radius - m
+ * @param {number} tall - Pixels down the texture, which is twice as wide
+ */
+export function punchHole(steelTarget, at, radius, tall)
+{
+  const size = steelTarget.getDimensions();
+  const dx = size.x / tall,
+    dy = size.y / tall;
+  size.delete();
+  const texels = steelTarget.getTexture(); // A view of the real one
+  const r = Math.max(radius, 1.2 * Math.max(dx, dy));
+  const phase = Math.random() * 6.28;
+  const cx = at.x / dx + tall / 2,
+    cy = at.y / dy + tall / 2;
+  for (let y = Math.max(0, Math.floor(cy - 1.2 * r / dy)); y <= Math.min(tall - 1, cy + 1.2 * r / dy); y++)
+  {
+    for (let x = Math.max(0, Math.floor(cx - 1.2 * r / dx)); x <= Math.min(tall - 1, cx + 1.2 * r / dx); x++)
+    {
+      const px = (x + 0.5 - cx) * dx,
+        py = (y + 0.5 - cy) * dy;
+      if (Math.hypot(px, py) > r * (1 + 0.1 * Math.sin(5 * Math.atan2(py, px) + phase))) continue;
+      for (const face of [0, tall]) texels[(y * 2 * tall + face + x) * 4 + 3] = 0;
+    }
+  }
+}
+
+/**
  * Factory class for steel targets with merged geometry rendering.
  * All targets share one BufferGeometry and one texture atlas.
  * Result: 1 draw call for all targets.
@@ -391,6 +750,7 @@ export class SteelTargetFactory
   // Scene reference
   static scene = null;
   static uniforms = null;
+  static impactDetector = null;
 
   /**
    * Create a new steel target (adds to pending, no mesh yet)
@@ -690,13 +1050,21 @@ export class SteelTargetFactory
       surface: `
         float wear = texture2D(uNoise, vWeather.xy * 1.7 + vTargetIndex * 0.37).r;
         float fine = texture2D(uNoise, vWeather.xy * 9.0 + vTargetIndex * 0.71).g;
-        if (vPlateUv.x < 0.0) {
+        if (vPlateUv.x < -1.5) {
+          // Fresh break: bright and grainy
+          diffuseColor.rgb = vec3(0.50, 0.50, 0.52) * (0.55 + 0.75 * texture2D(uNoise, vWeather.xy * 31.0 + vWeather.zz * 23.0).g);
+          rough = 0.5;
+          metal = 0.45;
+        } else if (vPlateUv.x < 0.0) {
           // Flame-cut edge: brown scale
           diffuseColor.rgb = mix(vec3(0.16, 0.13, 0.11), vec3(0.24, 0.12, 0.06), smoothstep(0.4, 0.7, wear));
           rough = 0.75;
           metal = 0.35;
         } else {
-          diffuseColor = vec4(pow(texture(mapArray, vec3(vPlateUv, vTargetIndex)).rgb, vec3(2.2)), 1.0);
+          vec4 skin = texture(mapArray, vec3(vPlateUv, vTargetIndex));
+          if (skin.a < 0.11) discard; // Shot through, see punchHole()
+          // Inside a hole it is bare steel
+          diffuseColor = vec4(pow(vOutside > 0.0 ? skin.rgb : vec3(0.42), vec3(2.2)), 1.0);
           // Paint is far from grey, so whatever is grey has been shot bare
           float hi = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
           float lo = min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
@@ -716,10 +1084,14 @@ export class SteelTargetFactory
           value: paint
         };
         shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nattribute float instanceTargetIndex;\nvarying float vTargetIndex;\nvarying vec2 vPlateUv;')
-          .replace('#include <uv_vertex>', '#include <uv_vertex>\nvTargetIndex = instanceTargetIndex;\nvPlateUv = uv;');
+          .replace('#include <common>', '#include <common>\nattribute float instanceTargetIndex;\nvarying float vTargetIndex;\nvarying vec2 vPlateUv;\nvarying float vOutside;')
+          .replace('#include <uv_vertex>', '#include <uv_vertex>\nvTargetIndex = instanceTargetIndex;\nvPlateUv = uv;')
+          // Whether this face is seen from outside, or through a hole in the other one. The faces of
+          // whole plates are wound the other way from those of broken pieces, so gl_FrontFacing cannot tell.
+          .replace('#include <project_vertex>', `#include <project_vertex>
+            vOutside = -sign(position.z) * dot((modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz, mvPosition.xyz);`);
         shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', '#include <common>\nuniform highp sampler2DArray mapArray;\nvarying float vTargetIndex;\nvarying vec2 vPlateUv;')
+          .replace('#include <common>', '#include <common>\nuniform highp sampler2DArray mapArray;\nvarying float vTargetIndex;\nvarying vec2 vPlateUv;\nvarying float vOutside;')
           .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
             if (vPlateUv.x >= 0.0) {
               // Chipped paint has an edge and every hit leaves a shallow dish
@@ -836,6 +1208,34 @@ export class SteelTargetFactory
     }
   }
 
+  /**
+   * Let bullets hit the chains
+   * @param {ImpactDetector} impactDetector
+   * @param {Function} onImpact - See checkBulletTargetCollisions
+   */
+  static registerChains(impactDetector, onImpact)
+  {
+    this.impactDetector = impactDetector;
+    for (const target of this.allTargets)
+    {
+      if (target.chains.length !== 2) continue;
+      for (const chain of target.chains)
+      {
+        const geometry = new THREE.BoxGeometry(2 * LINK_HALF_WIDTH, chain.links * LINK_PITCH, 2 * LINK_HALF_WIDTH);
+        chain.collider = impactDetector.addMeshFromGeometry(geometry,
+        {
+          type: 'chain',
+          plate: target,
+          chain,
+          soundName: 'chain',
+          onImpact
+        });
+        geometry.dispose();
+      }
+      target.updateChainLines();
+    }
+  }
+
   /** Change how finely chain links are modeled */
   static setLinkSides(sides)
   {
@@ -901,7 +1301,7 @@ export class SteelTargetFactory
     this._position.set(pos.x, pos.y, pos.z);
     this._quaternion.set(orient.x, orient.y, orient.z, orient.w);
     this._quaternion.normalize();
-    this._scale.set(dims.x, dims.y, dims.z);
+    this._scale.set(dims.x * target.size, dims.y * target.size, dims.z);
 
     this._matrix.compose(this._position, this._quaternion, this._scale);
     instancedMesh.setMatrixAt(instanceId, this._matrix);
@@ -1022,6 +1422,7 @@ export class SteelTargetFactory
     this.chainScene = null;
     this.scene = null;
     this.uniforms = null;
+    this.impactDetector = null;
   }
 
   /**

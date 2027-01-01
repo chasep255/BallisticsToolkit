@@ -28,6 +28,7 @@ SHIRT, TROUSERS, SKIN, BONE, HAIR, EYE = 1.0, 0.8, 0.6, 0.4, 0.2, 0.0
 # ---- Skeleton, arms held a little out from the body ----
 
 WALK_SPEED = 0.65  # m/s, ZOMBIE_CONFIG.walkingSpeed
+RUN_SPEED = 2.3  # m/s, ZOMBIE_CONFIG.runningSpeed
 ARM = [V(0.185, 1.435, -0.010), V(0.335, 1.175, -0.020), V(0.470, 0.941, 0.000), V(0.560, 0.785, 0.010)]  # Shoulder, elbow, wrist, knuckles
 LEG = [V(0.095, 0.930, 0.000), V(0.105, 0.500, 0.015), V(0.105, 0.085, -0.020), V(0.110, 0.015, 0.120)]  # Hip, knee, ankle, ball of the foot
 BONES = [('hips', None, V(0, 0.95, 0)), ('spine', 'hips', V(0, 1.08, 0)), ('chest', 'spine', V(0, 1.24, -0.010)), ('head', 'chest', V(0, 1.53, -0.010)), ('jaw', 'head', V(0, 1.648, 0.000))]
@@ -433,6 +434,41 @@ def walk(frames=40, cycle=1.30):
     return 'walk', np.arange(frames + 1) / frames * cycle, steady(keys), {'hips': np.array(root)}
 
 
+def run(frames=32, cycle=0.62):
+    """Angry: thrown forward with both arms out, and still favoring the right leg"""
+    root, keys, worst = [], {n: [] for n in NAMES}, 0
+    for t in np.arange(frames + 1) / frames:
+        w = 2 * np.pi * t
+        pose = {'hips': turned(0.20, 0.16 * np.cos(w), 0.05 * np.sin(w + 0.3))}
+        at = V(0.018 * np.sin(w + 0.3), 0.850 + 0.026 * np.cos(2 * w - 1.9) - 0.010 * np.cos(w), 0)
+        reach = 0.14 * np.sin(w)
+        upper(pose, 0.58 + 0.05 * np.cos(2 * w), 0.20 * np.sin(w), -0.55 + 0.05 * np.sin(2 * w + 1), 0.16 + 0.10 * np.sin(w + 0.6), 0.55 + 0.12 * np.sin(w * 2),
+              ((0.20, 0.30 + reach, 0.93), (-0.08, 0.42 + reach, 0.88), (-0.05, 0.10 + 2 * reach, 0.99)),
+              ((-0.24, 0.16 - reach, 0.94), (0.08, 0.34 - reach, 0.90), (0.05, -0.15 - 2 * reach, 0.97)))
+        world = place(pose, at)
+        for s, side, lands, down, lift, out in ((1, 'L', 0.0, 0.38, 0.20, 0.06), (-1, 'R', 0.53, 0.40, 0.10, 0.30)):
+            u, stride = (t - lands) % 1, RUN_SPEED * cycle * down
+            if u < down:
+                g = u / down
+                z, up, roll = stride * (0.5 - g), 0, 0.85 * max(0, (g - 0.45) / 0.55) ** 1.6
+            else:
+                g = (u - down) / (1 - down)
+                slip = -stride / down * (1 - down)  # Leaves and meets the ground at the speed of the ground
+                z = (2 * g ** 3 - 3 * g ** 2 + 1) * -stride / 2 + (g ** 3 - 2 * g ** 2 + g) * slip + (3 * g ** 2 - 2 * g ** 3) * stride / 2 + (g ** 3 - g ** 2) * slip
+                up, roll = lift * np.sin(np.pi * g ** 0.85) ** 1.2, 0.85 * (1 - g) ** 1.1 * (1 + 1.1 * g) * (1 - g ** 4)
+            turn = R.from_euler('y', s * out) * R.from_euler('x', roll)
+            ball_ = V(s * 0.095, 0.015 + up, z + 0.02)
+            ankle = ball_ + turn.apply(flip(LEG[2] - LEG[3], s))
+            pt, hip = world['hips'][0], world['hips'][0].apply(flip(LEG[0], s) - AT['hips']) + world['hips'][1]
+            thigh, shin, short = two_bones(hip, ankle, V(s * np.sin(out) * 0.7, 0, 1), LEG, s)
+            worst = max(worst, short)
+            pose['thigh' + side], pose['shin' + side], pose['foot' + side] = pt.inv() * thigh, thigh.inv() * shin, shin.inv() * turn
+        root.append(at)
+        for n in NAMES: keys[n].append(pose[n].as_quat())
+    print('run: legs over-reach by', round(worst * 1000, 1), 'mm')
+    return 'run', np.arange(frames + 1) / frames * cycle, steady(keys), {'hips': np.array(root)}
+
+
 def two_bones(start, end, pole, rest, s):
     """Turns for an upper and lower limb so that it reaches from start to end, bent toward pole. Also how far it falls short."""
     u, l = rest[1] - rest[0], rest[2] - rest[1]
@@ -571,9 +607,9 @@ def shell(bone):
 
 
 def main():
-    with ProcessPoolExecutor(4) as run:
-        pieces, small = run.map(piece, PIECES), run.submit(hard, 0)
-        hit = list(run.map(shell, [n for n in NAMES if n != 'jaw']))
+    with ProcessPoolExecutor(4) as pool:
+        pieces, small = pool.map(piece, PIECES), pool.submit(hard, 0)
+        hit = list(pool.map(shell, [n for n in NAMES if n != 'jaw']))
         pieces, small = list(pieces), small.result()
     skinned = []
     for k, name in enumerate(('near', 'far')):
@@ -583,7 +619,7 @@ def main():
             base += len(p[0])
         col = lambda i: np.concatenate([p[i] for p in parts])
         skinned.append((name, col(0), col(1), col(2), np.concatenate(faces), col(4), col(5)))
-    write(OUT, BONES, skinned, hit, [walk(), *falls()])
+    write(OUT, BONES, skinned, hit, [walk(), run(), *falls()])
     print('wrote', OUT.name, OUT.stat().st_size // 1024, 'KB; near', len(skinned[0][4]), 'far', len(skinned[1][4]), 'hit', sum(len(h[2]) for h in hit), 'triangles in', len(hit), 'shells')
 
 

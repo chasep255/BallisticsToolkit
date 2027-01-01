@@ -37,11 +37,12 @@ export const DEFAULT_PARAMS = {
 };
 
 // Popular loads, in the units of the menu. Velocities and BCs are the makers' where they publish
-// them. The .284 and .375 are typical handloads, and the .22 and .50 bullet lengths are approximate
-// (length only matters for spin drift).
+// them. The .284 and .375 are typical handloads, and the .22 and .50 bullet lengths are approximate.
+// So are the BC, length and twist of the 20 mm, whose weight and velocity are the makers'.
 export const LOAD_PRESETS = [
   {
     cartridge: '.22 LR',
+    recoil: 'None',
     loads: [
     {
       name: '40 gr Standard Velocity',
@@ -54,6 +55,7 @@ export const LOAD_PRESETS = [
   },
   {
     cartridge: '.223 Rem',
+    recoil: 'Light',
     loads: [
     {
       name: '55 gr FMJ',
@@ -66,6 +68,7 @@ export const LOAD_PRESETS = [
   },
   {
     cartridge: '6.5 Creedmoor',
+    recoil: 'Light',
     loads: [
     {
       name: '140 gr Match',
@@ -74,6 +77,7 @@ export const LOAD_PRESETS = [
   },
   {
     cartridge: '.284 Win',
+    recoil: 'Light',
     loads: [
     {
       name: '180 gr Hybrid, F-Class',
@@ -82,6 +86,7 @@ export const LOAD_PRESETS = [
   },
   {
     cartridge: '.308 Win',
+    recoil: 'Medium',
     loads: [
     {
       name: '168 gr Match',
@@ -94,6 +99,7 @@ export const LOAD_PRESETS = [
   },
   {
     cartridge: '.300 PRC',
+    recoil: 'Medium',
     loads: [
     {
       name: '225 gr ELD Match',
@@ -102,6 +108,7 @@ export const LOAD_PRESETS = [
   },
   {
     cartridge: '.375 CheyTac',
+    recoil: 'Heavy',
     loads: [
     {
       name: '379 gr Solid',
@@ -114,10 +121,20 @@ export const LOAD_PRESETS = [
   },
   {
     cartridge: '.50 BMG',
+    recoil: 'Heavy',
     loads: [
     {
       name: '750 gr Match',
       mv: 2820, bc: 0.524, dragFunction: 'G7', diameter: 0.510, weight: 750, length: 2.45, twist: 15, zeroDistance: 100
+    }]
+  },
+  {
+    cartridge: '20 mm Vulcan',
+    recoil: 'Heavy',
+    loads: [
+    {
+      name: '1523 gr M55A2, for fun',
+      mv: 3410, bc: 0.250, dragFunction: 'G7', diameter: 0.787, weight: 1523, length: 2.95, twist: 20, zeroDistance: 100
     }]
   }
 ];
@@ -224,6 +241,18 @@ export function initConfig()
     size: 1.0
   };
 
+  // A hog's coat takes up most of it
+  Config.HOG_MIST_CONFIG = {
+    color:
+    {
+      r: 92,
+      g: 14,
+      b: 12
+    },
+    kind: 'mist',
+    size: 0.55
+  };
+
   Config.HIT_MIST_CONFIG = {
     color:
     {
@@ -257,25 +286,28 @@ export function initConfig()
   Config.BOAR_CONFIG = {
     count: 5, // Number of active boars to maintain
     walkingSpeed: 0.8, // m/s, the speed the walk in tools/make_hog.py is made for
+    runningSpeed: 3.4, // m/s, the same for the run
     turnSpeed: Math.PI / 2, // Turn rate in radians per second (90°/s)
     waypointReachThreshold: 0.5, // Distance to consider waypoint reached (meters)
     loopPath: true, // Whether to loop path or stop at end
     minRange: btk.Conversions.yardsToMeters(150), // Minimum spawn range (150 yards)
-    maxRange: btk.Conversions.yardsToMeters(1200) // Maximum spawn range (1200 yards)
+    maxRange: btk.Conversions.yardsToMeters(1200), // Maximum spawn range (1200 yards)
+    bodyEnergy: 750, // J behind the shoulder that puts an average one down
+    headEnergy: 90, // J that is enough in the head
+    partEnergy: 700 // J that takes off a leg, or the head
   };
 
   // ===== ZOMBIE CONFIGURATION =====
   Config.ZOMBIE_CONFIG = {
     count: 6, // How many are on the range at a time
     walkingSpeed: 0.65, // m/s, the speed the clip in tools/make_zombie.py is made for
+    runningSpeed: 2.3, // m/s, the same for the run
     turnSpeed: 0.9, // rad/s
-    burstChance:
-    {
-      body: 0.45,
-      head: 0.25,
-      limb: 0.15
-    }, // How often it flies apart when hit there
-    armChance: 0.35, // How often a shot to the chest takes an arm off
+    bodyEnergy: 330, // J into the body that puts an average one down. A .22 brings 100 to 150, a 6.5 over 1500
+    headEnergy: 60, // J that is enough in the head
+    headOffEnergy: 600, // J that takes the head off
+    limbEnergy: 350, // J, added up, that takes an arm or leg off
+    armLoss: 0.3, // How much of its life goes with an arm
     minRange: btk.Conversions.yardsToMeters(150), // Where they come up
     maxRange: btk.Conversions.yardsToMeters(800),
     endRange: btk.Conversions.yardsToMeters(50), // Closer than this they fade and start over

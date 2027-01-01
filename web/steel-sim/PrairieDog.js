@@ -9,17 +9,31 @@ import
   noise2
 }
 from './Terrain.js';
+import
+{
+  ChunkFactory
+}
+from './Chunks.js';
 
 const FUR_RANGE = 450; // m, prairie dogs past this are drawn from the plain model
 
+const WHOLE = [-9, 9]; // Nothing cut off
 const MOUND_SEGMENTS = 26; // Points around a mound
 const MOUND_RINGS = [0, 0.5, 0.8, 1, 1.15, 1.35, 1.6, 1.9, 2.3, 2.8, 3.4, 4.1, 5]; // In hole radii, the rim is at 1.6
+
+const _up = new THREE.Vector3(),
+  _flat = new THREE.Vector3(),
+  _turn = new THREE.Quaternion(),
+  _still = new THREE.Quaternion(),
+  _shift = new THREE.Matrix4();
 
 const smoothstep = (a, b, x) =>
 {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
 };
+
+const between = (lo, hi) => lo + (hi - lo) * Math.random();
 
 /**
  * PrairieDog - Individual prairie dog instance for hunting targets
@@ -47,8 +61,8 @@ export class PrairieDog
     this.targetHeight = this.currentHeight;
     this.animationState = 'idle'; // 'idle', 'raising', 'lowering'
     this.objectId = -1; // Will be set when registered with ImpactDetector
-    this.hitAnimationSpeed = null; // Custom speed for hit animation (null = use default)
     this.isDead = false; // True if prairie dog has been killed
+    this.parts = []; // Flying or lying about after a hit: all of it, or the pieces
 
     // Random up/down timing (30% raised, 70% lowered)
     this.stateTimer = 0; // Time in current state
@@ -99,19 +113,86 @@ export class PrairieDog
   }
 
   /**
-   * Handle impact: shoot up briefly, then lower quickly
+   * Knocked out of its hole. A .22 tips it over, a 6.5 throws it up a couple of feet, a .50 sends it
+   * flying, and the more energy, the more likely it goes in pieces.
+   * @param {Object} strike - From strikeOf()
+   * @param {THREE.Vector3} way - The way the bullet was going
+   * @returns {number} Pieces it is in
    */
-  hit()
+  hit(strike, way)
   {
-    // Mark as dead - no more impact detection
     this.isDead = true;
+    const { top, scale } = PrairieDogFactory;
+    const cuts = Math.random() * 6000 > strike.energy - 1200 ? [] :
+      strike.energy > 9000 ? [between(0.25, 0.35) * top, between(0.55, 0.68) * top] : [between(0.35, 0.6) * top];
+    const edges = [WHOLE[0], ...cuts, WHOLE[1]];
+    const size = scale * this.size,
+      heave = strike.size ** 1.1;
+    for (let i = 0; i + 1 < edges.length; i++)
+    {
+      const middle = (Math.max(0, edges[i]) + Math.min(top, edges[i + 1])) / 2;
+      const apart = cuts.length ? 1.4 * strike.size : 0;
+      this.parts.push(
+      {
+        cut: [edges[i], edges[i + 1]],
+        middle,
+        position: this.getWorldPosition().add(new THREE.Vector3(0, middle * size, 0)),
+        turn: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.heading),
+        velocity: new THREE.Vector3(between(-0.5, 0.5) * strike.size, 4 * heave * between(0.8, 1.15), 0)
+          .addScaledVector(way, 2.4 * strike.size * between(0.7, 1.2))
+          .add(new THREE.Vector3(between(-1, 1), between(-0.5, 0.8), between(-1, 1)).multiplyScalar(apart)),
+        axis: new THREE.Vector3(way.z, 0, -way.x).add(new THREE.Vector3(between(-0.5, 0.5), between(-0.3, 0.3), between(-0.5, 0.5))).normalize(),
+        spin: 2 + between(4, 9) * strike.size, // rad/s
+        landed: false,
+        still: false,
+        drip: 0
+      });
+    }
+    this.currentHeight = this.targetHeight = PrairieDogFactory.loweredOffset;
+    this.animationState = 'idle';
+    this.respawnTimer = 0;
+    return this.parts.length;
+  }
 
-    // Shoot up higher than normal raised position
-    const btk = window.btk;
-    const shootUpHeight = PrairieDogFactory.raisedOffset + btk.Conversions.inchesToMeters(4); // 4 inches higher
-    this.targetHeight = shootUpHeight;
-    this.animationState = 'raising';
-    this.hitAnimationSpeed = PrairieDogFactory.config.animationSpeed * 3; // Fast raise
+  /**
+   * Let what is left of it fly, bounce, and come to rest on its side
+   * @returns {boolean} Whether anything moved
+   */
+  tumble(dt)
+  {
+    let moved = false;
+    for (const part of this.parts)
+    {
+      if (part.still) continue;
+      moved = true;
+      const { position, velocity, turn } = part;
+      velocity.y -= 9.81 * dt;
+      position.addScaledVector(velocity, dt);
+      turn.premultiply(_turn.setFromAxisAngle(part.axis, part.spin * dt)).normalize();
+      const floor = PrairieDogFactory.floorAt(this, position.x, position.z) + 0.05 * this.size;
+      if (position.y < floor)
+      {
+        position.y = floor;
+        velocity.set(velocity.x * 0.5, Math.abs(velocity.y) * 0.3, velocity.z * 0.5);
+        part.spin *= 0.35;
+        part.landed = true;
+      }
+      if (part.landed)
+      {
+        // Over onto its side
+        _up.set(0, 1, 0).applyQuaternion(turn);
+        _flat.set(_up.x, 0, _up.z);
+        if (_flat.lengthSq() < 1e-4) _flat.set(1, 0, 0);
+        turn.premultiply(_turn.setFromUnitVectors(_up, _flat.normalize()).slerp(_still, Math.exp(-9 * dt))).normalize();
+        part.still = velocity.length() < 0.35 && position.y < floor + 0.01 && Math.abs(_up.y) < 0.08;
+      }
+      else if ((part.drip += dt) > 0.05)
+      {
+        part.drip = 0;
+        ChunkFactory.drip(position, velocity, 0.012);
+      }
+    }
+    return moved;
   }
 
   /**
@@ -192,6 +273,18 @@ export class PrairieDogFactory
   static scale = 1;
 
   /**
+   * Height of the model
+   * @type {number}
+   */
+  static top = 1;
+
+  /**
+   * (x, z) => height of whatever is there, meters
+   * @type {Function}
+   */
+  static surface = () => 0;
+
+  /**
    * Radius of the burrow, from the width of the body
    * @type {number}
    */
@@ -216,6 +309,7 @@ export class PrairieDogFactory
     PrairieDogFactory.hitGeometry = shape('hit');
     PrairieDogFactory.hitGeometry.computeBoundingBox();
     const box = PrairieDogFactory.hitGeometry.boundingBox;
+    PrairieDogFactory.top = box.max.y;
     PrairieDogFactory.scale = config.targetHeight / box.max.y;
     PrairieDogFactory.holeRadius = box.max.x * PrairieDogFactory.scale + 0.02;
 
@@ -226,7 +320,9 @@ export class PrairieDogFactory
     const material = PrairieDogFactory.createMaterial(uniforms);
     const place = (name) =>
     {
-      const mesh = new THREE.InstancedMesh(shape(name), material, config.count);
+      const room = 3 * config.count; // One can be in three pieces
+      const mesh = new THREE.InstancedMesh(shape(name), material, room);
+      mesh.geometry.setAttribute('dogCut', new THREE.InstancedBufferAttribute(new Float32Array(2 * room), 2));
       mesh.name = `Prairie dogs ${name}`;
       mesh.setColorAt(0, new THREE.Color(1, 1, 1)); // Makes room for the tints
       mesh.count = 0;
@@ -250,6 +346,7 @@ export class PrairieDogFactory
     {
       key: 'prairie-dog',
       surface: `
+        if (vDog.y < vCut.x || vDog.y > vCut.y) discard;
         // Alpha is 1 on fur and 0 on the bare parts
         float fur = smoothstep(0.3, 0.7, vColor.a);
         float strand = texture2D(uNoise, vec2((vDog.x + vDog.z) * 9.0, vDog.y * 1.6)).r;
@@ -257,12 +354,19 @@ export class PrairieDogFactory
         // Light gets through the hair around the outline
         float edge = 1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition)));
         diffuseColor.rgb *= 1.0 + 0.55 * fur * edge * edge * edge;
-        rough = mix(0.16, 0.95, fur);`,
+        rough = mix(0.16, 0.95, fur);
+        // Red where it came apart
+        float cutAt = min(vDog.y - vCut.x, vCut.y - vDog.y);
+        float torn = max(1.0 - smoothstep(0.0, 0.035, cutAt), gl_FrontFacing ? 0.0 : 1.0 - smoothstep(0.03, 0.09, cutAt));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.22, 0.012, 0.010), torn);
+        rough = mix(rough, 0.35, torn);`,
       extend: (shader) =>
       {
         shader.vertexShader = shader.vertexShader
           .replace('#include <common>', `#include <common>
             varying vec3 vDog;
+            varying vec2 vCut;
+            attribute vec2 dogCut;
             uniform float uTime;
             float dogChance(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
             // They hold still, then snap the head round to look somewhere else
@@ -273,16 +377,19 @@ export class PrairieDogFactory
             }`)
           .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
             float dogSeed = dogChance(floor(instanceMatrix[3].x * 10.0) * 0.013 + floor(instanceMatrix[3].z * 10.0) * 0.0071);
-            float dogTurn = dogLook(dogSeed) * 0.75 * smoothstep(0.255, 0.335, position.y);
+            // Only while it stands
+            float dogLives = smoothstep(0.9990, 0.9999, instanceMatrix[1].y / length(instanceMatrix[1].xyz));
+            float dogTurn = dogLives * dogLook(dogSeed) * 0.75 * smoothstep(0.255, 0.335, position.y);
             mat2 dogSpin = mat2(cos(dogTurn), -sin(dogTurn), sin(dogTurn), cos(dogTurn));
             objectNormal.xz = dogSpin * objectNormal.xz;`)
           .replace('#include <begin_vertex>', `#include <begin_vertex>
             vDog = position;
+            vCut = dogCut;
             transformed.xz = dogSpin * transformed.xz;
-            float dogBreath = sin(uTime * 7.0 + dogSeed * 40.0) * 0.012;
+            float dogBreath = sin(uTime * 7.0 + dogSeed * 40.0) * 0.012 * dogLives;
             transformed.xz *= 1.0 + dogBreath * smoothstep(0.06, 0.14, position.y) * (1.0 - smoothstep(0.20, 0.27, position.y));`);
         shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vDog;')
+          .replace('#include <common>', '#include <common>\nvarying vec3 vDog;\nvarying vec2 vCut;')
           // Fur takes the light of the body under it, whichever way a lock is turned
           .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
       }
@@ -338,6 +445,13 @@ export class PrairieDogFactory
     return out.makeRotationY(prairieDog.heading).scale(new THREE.Vector3(scale, scale, scale)).setPosition(x, y + height, z);
   }
 
+  /** Height of the ground near a prairie dog, with the heap around its hole */
+  static floorAt(prairieDog, x, z)
+  {
+    const out = Math.hypot(x - prairieDog.basePosition.x, z - prairieDog.basePosition.z) / PrairieDogFactory.holeRadius;
+    return PrairieDogFactory.surface(x, z) + PrairieDogFactory.config.moundHeight * (1 - smoothstep(1.6, 4, out));
+  }
+
   /** Put every prairie dog that is above ground into the meshes */
   static refresh()
   {
@@ -345,17 +459,29 @@ export class PrairieDogFactory
       far = PrairieDogFactory.farMesh,
       matrix = new THREE.Matrix4();
     near.count = far.count = 0;
+    const add = (dog, z, cut) =>
+    {
+      const mesh = PrairieDogFactory.fur && z > -FUR_RANGE ? near : far;
+      mesh.setMatrixAt(mesh.count, matrix);
+      mesh.geometry.attributes.dogCut.setXY(mesh.count, ...cut);
+      mesh.setColorAt(mesh.count++, dog.tint);
+    };
     for (const dog of PrairieDogFactory.prairieDogs)
     {
+      for (const part of dog.parts)
+      {
+        const scale = PrairieDogFactory.scale * dog.size * Math.min(1, Math.max(0.01, dog.respawnDelay - dog.respawnTimer));
+        matrix.compose(part.position, part.turn, _up.setScalar(scale)).multiply(_shift.makeTranslation(0, -part.middle, 0));
+        add(dog, part.position.z, part.cut);
+      }
       if (dog.currentHeight <= PrairieDogFactory.loweredOffset) continue;
-      const mesh = PrairieDogFactory.fur && dog.basePosition.z > -FUR_RANGE ? near : far;
-      mesh.setMatrixAt(mesh.count, PrairieDogFactory.pose(dog, dog.currentHeight, matrix));
-      mesh.setColorAt(mesh.count++, dog.tint);
+      PrairieDogFactory.pose(dog, dog.currentHeight, matrix);
+      add(dog, dog.basePosition.z, WHOLE);
     }
     for (const mesh of [near, far])
     {
       mesh.visible = mesh.count > 0;
-      mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
+      mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = mesh.geometry.attributes.dogCut.needsUpdate = true;
     }
   }
 
@@ -447,7 +573,7 @@ export class PrairieDogFactory
       return;
     }
 
-    const defaultAnimationSpeed = PrairieDogFactory.config.animationSpeed;
+    const animationSpeed = PrairieDogFactory.config.animationSpeed;
     let needsUpdate = false;
 
     for (const prairieDog of PrairieDogFactory.prairieDogs)
@@ -456,10 +582,12 @@ export class PrairieDogFactory
       if (prairieDog.isDead && prairieDog.animationState === 'idle')
       {
         prairieDog.respawnTimer += dt;
+        if (prairieDog.tumble(dt) || (prairieDog.parts.length && prairieDog.respawnTimer > prairieDog.respawnDelay - 1)) needsUpdate = true;
         if (prairieDog.respawnTimer >= prairieDog.respawnDelay)
         {
           // Respawn: reset state and raise
           prairieDog.isDead = false;
+          prairieDog.parts = [];
           prairieDog.respawnTimer = 0;
           prairieDog.stateTimer = 0;
           prairieDog.nextStateChange = 5 + Math.random() * 30; // Raised: 5-35 seconds
@@ -478,8 +606,6 @@ export class PrairieDogFactory
       // Update animation
       if (prairieDog.animationState === 'raising' || prairieDog.animationState === 'lowering')
       {
-        // Use custom hit animation speed if set, otherwise use default
-        const animationSpeed = prairieDog.hitAnimationSpeed !== null ? prairieDog.hitAnimationSpeed : defaultAnimationSpeed;
         const direction = Math.sign(prairieDog.targetHeight - prairieDog.currentHeight);
         const moveDistance = animationSpeed * dt * direction;
         const newHeight = prairieDog.currentHeight + moveDistance;
@@ -489,26 +615,15 @@ export class PrairieDogFactory
         {
           prairieDog.currentHeight = prairieDog.targetHeight;
 
-          // If we just finished shooting up from a hit, immediately start lowering quickly
-          if (prairieDog.hitAnimationSpeed !== null)
-          {
-            prairieDog.targetHeight = PrairieDogFactory.loweredOffset;
-            prairieDog.animationState = 'lowering';
-            prairieDog.hitAnimationSpeed = defaultAnimationSpeed * 5; // Very fast lower
-          }
-          else
-          {
-            prairieDog.animationState = 'idle';
-            prairieDog.stateTimer = 0;
-            // Just finished raising - set short timer (30% of time raised)
-            prairieDog.nextStateChange = 5 + Math.random() * 30; // 5-35 seconds
-          }
+          prairieDog.animationState = 'idle';
+          prairieDog.stateTimer = 0;
+          // Just finished raising - set short timer (30% of time raised)
+          prairieDog.nextStateChange = 5 + Math.random() * 30; // 5-35 seconds
         }
         else if (direction < 0 && newHeight <= prairieDog.targetHeight)
         {
           prairieDog.currentHeight = prairieDog.targetHeight;
           prairieDog.animationState = 'idle';
-          prairieDog.hitAnimationSpeed = null; // Reset custom speed
           prairieDog.stateTimer = 0;
           // Just finished lowering - set long timer (70% of time lowered)
           prairieDog.nextStateChange = 15 + Math.random() * 60; // 15-75 seconds
@@ -585,15 +700,14 @@ export class PrairieDogFactory
   }
 
   /**
-   * Handle hit on a prairie dog by index (shoots up then lowers quickly)
    * @param {number} index - Index of prairie dog
+   * @param {Object} strike - From strikeOf()
+   * @param {THREE.Vector3} way - The way the bullet was going
    */
-  static hit(index)
+  static hit(index, strike, way)
   {
-    if (index >= 0 && index < PrairieDogFactory.prairieDogs.length)
-    {
-      PrairieDogFactory.prairieDogs[index].hit();
-    }
+    PrairieDogFactory.prairieDogs[index]?.hit(strike, way);
+    PrairieDogFactory.refresh();
   }
 
   /**

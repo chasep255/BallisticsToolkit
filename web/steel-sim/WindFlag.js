@@ -15,7 +15,8 @@ import
   inView,
   liftAngle,
   registerPoles,
-  removeMesh
+  removeMesh,
+  findCloth
 }
 from './WindMarkers.js';
 
@@ -449,6 +450,19 @@ export class WindFlagFactory
   {
     if (!impactDetector || !this.poleMesh) return [];
     return registerPoles(impactDetector, this.poleMesh, this.flags.map(flag => flag.base), this.config.poleHeight, this.config.poleThickness, 'FlagPole');
+  }
+
+  /** Where a bullet going from one point to another meets the cloth, see findCloth() */
+  static findCloth(from, to)
+  {
+    return this.flagMesh ? findCloth(this.flagMesh, this.flags.map(flag => (
+      {
+        center: flag.position,
+        firstVertex: flag.firstVertex,
+        columns: flag.columns,
+        rows: flag.rows,
+        cloth: flag.cloth
+      })), this.reach, from, to) : null;
   }
 
   /** Where each flag is, for things that walk around them */

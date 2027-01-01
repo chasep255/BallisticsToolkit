@@ -11,6 +11,11 @@ import
 from './DustCloud.js';
 import
 {
+  STUFF
+}
+from './Impact.js';
+import
+{
   ImpactMarkFactory
 }
 from './ImpactMark.js';
@@ -173,8 +178,9 @@ export class BermFactory
           impactGeometry,
           {
             name: 'Berm',
-            soundName: 'dirt',
-            onImpact: (impactPosition, normal, velocity, scene, windGenerator, targetMesh) =>
+            soundName: 'berm',
+            stuff: STUFF.soil,
+            onImpact: (impactPosition, normal, velocity, strike) =>
             {
               const pos = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
 
@@ -184,7 +190,8 @@ export class BermFactory
                 position: pos,
                 color: Config.BERM_DUST_CONFIG.color,
                 kind: Config.BERM_DUST_CONFIG.kind,
-                size: Config.BERM_DUST_CONFIG.size,
+                size: Config.BERM_DUST_CONFIG.size * strike.size,
+                amount: strike.size,
                 normal
               });
 
@@ -192,7 +199,8 @@ export class BermFactory
               {
                 kind: 'dirt',
                 position: pos,
-                normal: normal
+                normal: normal,
+                size: strike.size
               });
             }
           }

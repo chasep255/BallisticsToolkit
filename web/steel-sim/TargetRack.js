@@ -24,6 +24,11 @@ import
 from './DustCloud.js';
 import
 {
+  STUFF
+}
+from './Impact.js';
+import
+{
   ImpactMarkFactory
 }
 from './ImpactMark.js';
@@ -50,8 +55,9 @@ export function bar(from, to, radius, sides = 12)
   const middle = from.clone().add(to).multiplyScalar(0.5);
   geometry.userData.bar = {
     axis: along,
+    middle,
     radius
-  }; // Lets impact marks wrap around it
+  }; // Lets impact marks wrap around it, and bullets glance off its true shape
   return geometry.translate(middle.x, middle.y, middle.z);
 }
 
@@ -289,9 +295,12 @@ export class TargetRack
         transformedGeometry,
         {
           name: 'RackFrame',
-          soundName: 'ricochet', // Metal ricochet sound
+          soundName: 'tube',
+          stuff: STUFF.steel,
+          deep: 2 * mesh.geometry.userData.bar.radius,
+          bar: mesh.geometry.userData.bar,
           mesh: mesh, // Store mesh reference for decal projection
-          onImpact: (impactPosition, normal, velocity, scene, windGenerator, targetMesh) =>
+          onImpact: (impactPosition, normal, velocity, strike, targetMesh) =>
           {
             const pos = new THREE.Vector3(impactPosition.x, impactPosition.y, impactPosition.z);
 
@@ -301,13 +310,15 @@ export class TargetRack
               position: pos,
               color: Config.METAL_FRAME_DUST_CONFIG.color,
               kind: Config.METAL_FRAME_DUST_CONFIG.kind,
-              size: Config.METAL_FRAME_DUST_CONFIG.size,
+              size: Config.METAL_FRAME_DUST_CONFIG.size * strike.size,
+              amount: strike.size,
               normal
             });
 
             ImpactMarkFactory.create(
             {
               kind: 'frame',
+              size: strike.hole,
               position: pos,
               normal: normal,
               bar: targetMesh.geometry.userData.bar

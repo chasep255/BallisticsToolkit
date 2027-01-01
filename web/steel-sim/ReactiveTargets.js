@@ -6,9 +6,15 @@ import
 from './config.js';
 import
 {
-  DustCloudFactory
+  damageOf
 }
-from './DustCloud.js';
+from './Impact.js';
+import
+{
+  LooseSteel,
+  ShardFactory
+}
+from './LooseSteel.js';
 import
 {
   weather
@@ -21,7 +27,8 @@ import
 from './RackShadows.js';
 import
 {
-  SteelTargetFactory
+  SteelTargetFactory,
+  punchHole
 }
 from './SteelTarget.js';
 import
@@ -57,21 +64,20 @@ const STEP_S = 1 / 240;
 const TEXTURE_SIZE = 128; // Pixels across a plate
 const GROW_S = 0.3; // A new plate appears over this long
 const RISE_S = 0.8; // A fallen plate stands up over this long
-const RIM_POINTS = 8;
+const DROP_IMPULSE = 1.2; // N s it takes to knock a plate off a star. A .22 has about 0.7, a .223 over 2
 
 const X = new THREE.Vector3(1, 0, 0);
 const Y = new THREE.Vector3(0, 1, 0);
 const Z = new THREE.Vector3(0, 0, 1);
 
 /** One round plate: where it is, how it moves, and its btk.SteelTarget */
-class Plate
+class Plate extends LooseSteel
 {
   constructor(diameter, thickness, color)
   {
+    super(diameter / 2, thickness, 0);
     const btk = window.btk;
-    this.radius = diameter / 2;
     this.width = diameter; // Meters, for the sound of a hit
-    this.thickness = thickness;
     this.steelTarget = new btk.SteelTarget(diameter, diameter, thickness, true, TEXTURE_SIZE);
     this.steelTarget.setColors(...color, 140, 140, 140);
     this.paint = {
@@ -81,13 +87,8 @@ class Plate
     };
     this.steelTarget.initializeTexture();
     this.mass = this.steelTarget.getMass(); // kg
-    this.position = new THREE.Vector3();
-    this.turn = new THREE.Quaternion();
-    this.velocity = new THREE.Vector3();
-    this.spin = new THREE.Vector3(); // rad/s, world axes
     this.loose = false; // Off its mount
-    this.landed = false;
-    this.quiet = 0; // Seconds spent lying still
+    this.broken = false; // In pieces, see ShardFactory
     this.resetIn = null; // Seconds until it is put back
     this.size = 1;
     this.index = 0;
@@ -124,14 +125,39 @@ class Plate
     this.steelTarget.setMotion(this.btk.position, this.btk.turn, this.btk.velocity, this.btk.spin);
   }
 
-  /** Called by the simulator when a bullet strikes */
-  hit(bullet)
+  /** Off its mount, and back after a while */
+  release(velocity, spin)
+  {
+    this.loose = true;
+    this.landed = false;
+    this.quiet = 0;
+    this.velocity.copy(velocity);
+    this.spin.copy(spin);
+    this.resetIn = ReactiveTargetFactory.resetSeconds;
+  }
+
+  /** In one piece, freshly painted, and on its mount again */
+  renew()
+  {
+    this.loose = this.broken = false;
+    this.size = 0.02;
+    this.steelTarget.clearImpacts();
+    ReactiveTargetFactory.copyTexture(this);
+  }
+
+  /**
+   * Called by the simulator when a bullet strikes
+   * @param {Object} bullet - btk.Bullet
+   * @param {Object} strike - From strikeOf()
+   */
+  hit(bullet, strike)
   {
     this.sync();
     const at = bullet.getPosition();
     const point = new THREE.Vector3(at.x, at.y, at.z);
     at.delete();
     this.steelTarget.hit(bullet);
+    if (strike.punch > 1) punchHole(this.steelTarget, point.clone().sub(this.position).applyQuaternion(this.turn.clone().invert()), 0.65 * strike.diameter, TEXTURE_SIZE);
     ReactiveTargetFactory.copyTexture(this);
     const v = this.steelTarget.getVelocity(),
       w = this.steelTarget.getAngularVelocity();
@@ -148,85 +174,41 @@ class Plate
       return;
     }
     const impulse = velocity.clone().sub(this.velocity).multiplyScalar(this.mass);
-    this.owner.struck(this, point, impulse, velocity, spin);
-    this.owner.awake = true;
-  }
-
-  /** Free flight, then tumbling over the ground until it lies still */
-  fall(dt, surface)
-  {
-    this.velocity.y -= GRAVITY * dt;
-    this.position.addScaledVector(this.velocity, dt);
-    const speed = this.spin.length();
-    if (speed > 1e-6) this.turn.premultiply(_q.setFromAxisAngle(_a.copy(this.spin).divideScalar(speed), speed * dt)).normalize();
-
-    if (this.position.y - this.radius > surface(this.position.x, this.position.z) + 0.3) return;
-    let deepest = 0,
-      touching = false;
-    for (let i = 0; i < RIM_POINTS; i++)
+    const damage = this.owner.sturdy ? null : damageOf(strike,
     {
-      const angle = i / RIM_POINTS * Math.PI * 2;
-      const arm = _a.set(Math.cos(angle) * this.radius, Math.sin(angle) * this.radius, 0).applyQuaternion(this.turn);
-      const x = this.position.x + arm.x,
-        z = this.position.z + arm.z;
-      const ground = surface(x, z) + this.thickness / 2;
-      const depth = ground - (this.position.y + arm.y);
-      if (depth <= 0) continue;
-      touching = true;
-      deepest = Math.max(deepest, depth);
-      const e = 0.05;
-      const normal = _n.set(ground - this.thickness / 2 - surface(x + e, z), e, ground - this.thickness / 2 - surface(x, z + e)).normalize();
-      const slide = _b.crossVectors(this.spin, arm).add(this.velocity);
-      const closing = slide.dot(normal);
-      if (closing >= 0) continue;
-      slide.addScaledVector(normal, -closing);
-      const push = -closing * (closing < -0.8 ? 1.2 : 1) / this.stiffness(arm, normal); // Dirt gives little back
-      const slip = slide.length();
-      this.kick(arm, normal, push);
-      if (slip > 1e-4)
+      mass: this.mass,
+      width: this.width,
+      height: this.width,
+      thickness: this.thickness
+    });
+    if (!damage) this.owner.struck(this, point, impulse, velocity, spin);
+    else
+    {
+      this.owner.torn(this);
+      this.release(velocity, spin);
+      if (damage.kind === 'shatter')
       {
-        slide.divideScalar(slip);
-        this.kick(arm, slide, -Math.min(0.7 * push, slip / this.stiffness(arm, slide)));
+        ShardFactory.shatter(
+        {
+          position: this.position,
+          turn: this.turn,
+          velocity,
+          width: this.width,
+          height: this.width,
+          thickness: this.thickness,
+          mass: this.mass,
+          oval: true
+        },
+        {
+          material: ReactiveTargetFactory.plateMesh.material,
+          layer: this.index
+        }, point, strike, damage.reach, this.resetIn);
+        this.broken = true;
+        this.size = 0;
+        this.position.y = -1000; // Out of the way of bullets
       }
     }
-    if (!touching) return;
-    if (!this.landed)
-    {
-      this.landed = true;
-      DustCloudFactory.create(
-      {
-        position: this.position.clone(),
-        color: Config.GROUND_DUST_CONFIG.color,
-        kind: 'dirt',
-        size: 0.35,
-        normal: Y
-      });
-    }
-    this.position.y += deepest * 0.4;
-    this.velocity.multiplyScalar(Math.exp(-2.0 * dt));
-    this.spin.multiplyScalar(Math.exp(-5.0 * dt));
-    this.quiet = this.velocity.length() < 0.25 && this.spin.length() < 1.2 ? this.quiet + dt : 0;
-  }
-
-  /** Inverse of the mass felt at a rim point along a direction, 1/kg */
-  stiffness(arm, direction)
-  {
-    return 1 / this.mass + this.turnBy(_c.crossVectors(arm, direction)).cross(arm).dot(direction);
-  }
-
-  kick(arm, direction, impulse)
-  {
-    this.velocity.addScaledVector(direction, impulse / this.mass);
-    this.spin.addScaledVector(this.turnBy(_c.crossVectors(arm, direction)), impulse);
-  }
-
-  /** Apply the inverse inertia of a disc to a world vector, in place */
-  turnBy(v)
-  {
-    const face = _d.copy(Z).applyQuaternion(this.turn);
-    const along = v.dot(face);
-    const mr2 = this.mass * this.radius * this.radius;
-    return v.addScaledVector(face, -along).multiplyScalar(4 / mr2).addScaledVector(face, along * 2 / mr2);
+    this.owner.awake = true;
   }
 
   dispose()
@@ -239,8 +221,6 @@ class Plate
 const _a = new THREE.Vector3(),
   _b = new THREE.Vector3(),
   _c = new THREE.Vector3(),
-  _d = new THREE.Vector3(),
-  _n = new THREE.Vector3(),
   _q = new THREE.Quaternion();
 
 /** Shared parts of every reactive target. Subclasses do the mechanics. */
@@ -293,6 +273,10 @@ class ReactiveTarget extends TargetRack
     return this.plates;
   }
 
+  /** A plate has been torn off its mount */
+  torn()
+  {}
+
   setBars(bars, feet = [])
   {
     this.frameMeshes = bars.map(geometry => new THREE.Mesh(geometry));
@@ -313,7 +297,7 @@ class ReactiveTarget extends TargetRack
           this.awake = true;
         }
       }
-      if (plate.size < 1)
+      if (plate.size < 1 && !plate.broken)
       {
         plate.size = Math.min(1, plate.size + dt / GROW_S);
         this.awake = true;
@@ -330,7 +314,7 @@ class ReactiveTarget extends TargetRack
       this.step(dt / steps);
       for (const plate of this.plates)
       {
-        if (plate.loose && plate.quiet < 0.4) plate.fall(dt / steps, this.surface);
+        if (plate.loose && !plate.broken && plate.quiet < 0.4) plate.fall(dt / steps, this.surface);
       }
     }
     this.place();
@@ -340,7 +324,7 @@ class ReactiveTarget extends TargetRack
       plate.sync();
     }
     ReactiveTargetFactory.draw(this);
-    this.awake = !this.settled() || this.plates.some(plate => plate.size < 1 || (plate.loose && plate.quiet < 0.4));
+    this.awake = !this.settled() || this.plates.some(plate => !plate.broken && (plate.size < 1 || (plate.loose && plate.quiet < 0.4)));
   }
 
   /** Put a plate on a turning arm: position, attitude, and the velocity that goes with it */
@@ -398,12 +382,8 @@ class TexasStar extends ReactiveTarget
     // The bullet knocks the plate off its post. The wheel feels only what is off square
     const lever = point.clone().sub(this.hub);
     this.rate -= 0.25 * lever.cross(impulse).z / this.inertia();
-    plate.loose = true;
-    plate.landed = false;
-    plate.quiet = 0;
-    plate.velocity.copy(velocity);
-    plate.spin.copy(spin);
-    plate.resetIn = ReactiveTargetFactory.resetSeconds;
+    if (impulse.length() < DROP_IMPULSE) return; // Rings, but stays in its clamp
+    plate.release(velocity, spin);
   }
 
   inertia()
@@ -450,10 +430,7 @@ class TexasStar extends ReactiveTarget
 
   reset(plate)
   {
-    plate.loose = false;
-    plate.size = 0.02;
-    plate.steelTarget.clearImpacts();
-    ReactiveTargetFactory.copyTexture(plate);
+    plate.renew();
   }
 }
 
@@ -500,13 +477,14 @@ class DuelingTree extends ReactiveTarget
   {
     for (const plate of this.plates)
     {
+      if (plate.loose) continue;
       // The hinge is tipped a little, so a paddle settles to whichever side is nearer
       plate.rate += (-0.9 * Math.sin(2 * plate.angle) - 0.03 * plate.rate) / this.inertia(plate) * dt;
       plate.angle += plate.rate * dt;
       const stop = plate.angle < 0 ? 0 : plate.angle > Math.PI ? Math.PI : null;
       if (stop === null) continue;
       plate.angle = stop;
-      plate.rate = Math.abs(plate.rate) < 0.6 ? 0 : -plate.rate * 0.22;
+      plate.rate = Math.abs(plate.rate) < 0.6 ? 0 : -plate.rate * (0.06 + 0.12 * Math.random()); // The biggest bullets bring it back over
     }
   }
 
@@ -522,15 +500,27 @@ class DuelingTree extends ReactiveTarget
       const out = new THREE.Vector3(Math.cos(plate.angle), 0, -Math.sin(plate.angle));
       this.arms[i].from.copy(plate.pivot);
       this.arms[i].to.copy(plate.pivot).addScaledVector(out, this.reach - plate.radius * 0.7);
-      this.carry(plate, plate.pivot, out.multiplyScalar(this.reach), Y, plate.angle, plate.rate);
+      if (!plate.loose) this.carry(plate, plate.pivot, out.multiplyScalar(this.reach), Y, plate.angle, plate.rate);
     });
   }
 
-  reset()
-  {}
+  torn(plate)
+  {
+    plate.rate = 0;
+    plate.angle = plate.angle > Math.PI / 2 ? Math.PI : 0;
+  }
+
+  reset(plate)
+  {
+    plate.renew();
+  }
 }
 
-/** Plates standing on a bar, hinged at the bottom */
+/**
+ * Plates standing on a bar, hinged at the bottom. A spring catch holds each one up, so it takes
+ * a real hit to send it over, and a light one only rattles it. One that is slammed down hard
+ * enough comes back up, knocks against its front stop, and may topple again from that.
+ */
 class PlateRack extends ReactiveTarget
 {
   constructor(options)
@@ -582,6 +572,7 @@ class PlateRack extends ReactiveTarget
   {
     for (const plate of this.plates)
     {
+      if (plate.loose) continue;
       if (plate.rising)
       {
         plate.angle -= PlateRack.DOWN / RISE_S * dt;
@@ -594,18 +585,23 @@ class PlateRack extends ReactiveTarget
         continue;
       }
       if (plate.rate === 0 && (plate.angle === PlateRack.REST || plate.angle === PlateRack.DOWN)) continue;
-      plate.rate += plate.mass * GRAVITY * (plate.radius + 0.02) * Math.sin(plate.angle) / this.inertia(plate) * dt;
+      let torque = plate.mass * GRAVITY * (plate.radius + 0.02) * Math.sin(plate.angle);
+      const off = plate.angle - PlateRack.REST;
+      if (off < PlateRack.CATCH_REACH) torque -= 2 * PlateRack.CATCH / PlateRack.CATCH_REACH ** 2 * off + 0.15 * plate.rate;
+      plate.rate += torque / this.inertia(plate) * dt;
       plate.angle += plate.rate * dt;
       if (plate.angle >= PlateRack.DOWN)
       {
         plate.angle = PlateRack.DOWN;
-        plate.rate = plate.rate < 1.5 ? 0 : -plate.rate * 0.2;
+        plate.rate = plate.rate < 1.5 ? 0 : -plate.rate * (0.17 + 0.09 * Math.random());
         plate.resetIn ??= ReactiveTargetFactory.resetSeconds;
       }
-      else if (plate.angle < PlateRack.REST)
+      else if (plate.angle <= PlateRack.REST)
       {
+        // Back on its front stop
         plate.angle = PlateRack.REST;
-        plate.rate = 0;
+        plate.rate = plate.rate > -0.4 ? 0 : -plate.rate * (0.1 + 0.35 * Math.random());
+        plate.resetIn = null;
       }
     }
   }
@@ -622,19 +618,31 @@ class PlateRack extends ReactiveTarget
       const up = new THREE.Vector3(0, Math.cos(plate.angle), -Math.sin(plate.angle));
       this.arms[i].from.copy(plate.pivot);
       this.arms[i].to.copy(plate.pivot).addScaledVector(up, plate.radius * 0.5);
+      if (plate.loose) return;
       this.carry(plate, plate.pivot, up.multiplyScalar(plate.radius + 0.02), X, -plate.angle, -plate.rate);
       // Welded to the front of its hinge arm
       plate.position.addScaledVector(_a.copy(Z).applyQuaternion(plate.turn), 0.02);
     });
   }
 
+  /** What is left is the stub of its hinge, upright */
+  torn(plate)
+  {
+    plate.angle = PlateRack.REST;
+    plate.rate = 0;
+    plate.rising = false;
+  }
+
   reset(plate)
   {
-    plate.rising = true;
+    if (plate.loose) plate.renew();
+    else plate.rising = true;
   }
 }
 PlateRack.REST = -0.06; // rad, leaning on its front stop
 PlateRack.DOWN = 1.52;
+PlateRack.CATCH = 0.3; // J to get past the catch
+PlateRack.CATCH_REACH = 0.12; // rad, where it lets go
 
 /** A big plate below and a small one above on one pivot */
 class Spinner extends ReactiveTarget
@@ -645,6 +653,7 @@ class Spinner extends ReactiveTarget
     const c = this.config.reactive;
     this.reach = c.reach;
     this.hub = new THREE.Vector3(this.center.x, this.bottomLeft.y + c.hubHeight, this.center.z);
+    this.sturdy = true; // Welded to its arm, which gives instead
     this.angle = 0; // Lower plate swung away from the shooter, rad
     this.rate = 0;
     this.addPlate(c.plate, c.thickness, [255, 176, 24]).side = -1;

@@ -22,9 +22,10 @@ import
 from './config.js';
 import
 {
-  bermShape
+  keepOut,
+  rackBoxes
 }
-from './Terrain.js';
+from './Obstacles.js';
 import
 {
   weather
@@ -168,7 +169,9 @@ class Gib
 
 /**
  * Zombie - climbs out of the ground downrange and comes for the shooter.
- * Any hit puts it down. What was hit comes off, and now and then all of it flies apart.
+ * What a hit does goes with the energy the bullet brings: a .22 only wounds, a rifle takes off what it
+ * strikes, and a big one blows the whole thing apart. One that lives through a hit gets angry and runs,
+ * without an arm if need be, but not without a leg.
  */
 export class Zombie
 {
@@ -273,6 +276,12 @@ export class Zombie
     for (const wound of this.look.uWounds.value) wound.set(0, 0, 0, 0);
     this.wounds = 0;
     this.lost = new Set();
+    this.health = between(0.85, 1.25);
+    this.wear = {}; // J each limb has taken so far
+    this.jolt = 0; // How far the last hit rocked it back, rad
+    this.push = new THREE.Vector3(); // Which way that was
+    this.twist = 0;
+    this.slide = new THREE.Vector3(); // m/s, a body carried along by the bullet
     this.bleeding = [];
     this.group.visible = true;
     for (const bone of Object.values(this.bones)) bone.scale.setScalar(1);
@@ -282,6 +291,8 @@ export class Zombie
     this.goal = between(-1, 1) * this.config.spread; // Where along the firing line it is headed
     this.heading = between(-0.4, 0.4);
     this.speed = this.config.walkingSpeed * between(0.7, 1.9);
+    this.angry = false;
+    this.weave = 0; // Seconds until it picks another line, when angry
     this.tilt = 0;
     this.state = 'rising'; // then 'walking', then 'dead', or 'gone' when it gets through
     this.clock = 0;
@@ -316,42 +327,79 @@ export class Zombie
    * @param {string} bone - Which part it hit
    * @param {THREE.Vector3} point - Where, in the world
    * @param {THREE.Vector3} velocity - Of the bullet, m/s
+   * @param {Object} strike - From strikeOf()
+   * @returns {number} Energy the bullet leaves in it, J
    */
-  hit(bone, point, velocity)
+  hit(bone, point, velocity, strike)
   {
-    if (this.state === 'dead' || this.state === 'gone') return;
+    if (this.state === 'dead' || this.state === 'gone') return 0;
     const direction = velocity.clone().normalize();
-    const limb = BREAKS_AT[bone] ?? bone;
-    const chances = this.config.burstChance;
+    const limb = BREAKS_AT[bone] ?? bone,
+      config = this.config,
+      energy = strike.energy;
+    const isHead = bone === 'head' || bone === 'jaw',
+      isLimb = !isHead && limb in LIMBS;
 
-    if (Math.random() < (bone === 'head' ? chances.head : LIMBS[limb] ? chances.limb : chances.body))
+    // Now and then a rifle blows one apart. A big one nearly always does.
+    const burst = energy < 800 ? 0 : THREE.MathUtils.clamp(0.12 + (energy - 2000) / 11000, 0.05, 0.95);
+    if (Math.random() < burst * (isHead ? 0.6 : isLimb ? 0.3 : 1))
     {
-      this.burst(point, direction);
-      return;
+      this.burst(point, direction, strike);
+      return 1500 + 0.5 * energy;
     }
 
     // Remembered on the body as it stands in the model, so the hole moves with the skin
     const local = point.clone().applyMatrix4(_matrix.multiplyMatrices(this.bones[bone].matrixWorld, this.inverses[bone]).invert());
-    this.wound(local, between(0.045, 0.065));
-    this.spray(point, direction, bone === 'head' ? 1.9 : 1.25);
-    if (LIMBS[limb]) this.tear(limb, direction);
+    this.wound(local, between(0.045, 0.065) * THREE.MathUtils.clamp(strike.size, 0.5, 1.5));
+    this.spray(point, direction, isHead ? 1.9 : 1.25, strike);
+    const full = (energy / config.bodyEnergy) ** 0.8; // What it would do to the body
+
+    if (isHead)
+    {
+      if (energy > config.headOffEnergy) this.tear('head', direction, strike);
+      this.health -= energy > config.headEnergy ? 9 : 0.5;
+    }
+    else if (isLimb)
+    {
+      this.wear[limb] = (this.wear[limb] ?? 0) + energy;
+      const off = this.wear[limb] > config.limbEnergy;
+      const leg = limb.startsWith('thigh') || limb.startsWith('shin');
+      if (off) this.tear(limb, direction, strike);
+      // Nobody walks on one leg. An arm it can spare, if the rest of it was not shaken too badly.
+      this.health -= off ? (leg ? 9 : config.armLoss + energy / 20000) : Math.min(0.3, 0.25 * full);
+    }
     else
     {
       // Out through the back, and bigger
-      this.wound(local.clone().setZ(-Math.sign(local.z || 1) * 0.11), between(0.075, 0.10));
-      if (bone === 'chest' && Math.random() < this.config.armChance) this.tear(local.x > 0 ? 'armL' : 'armR', direction);
+      if (energy > 250) this.wound(local.clone().setZ(-Math.sign(local.z || 1) * 0.11), between(0.075, 0.10) * THREE.MathUtils.clamp(strike.size, 0.6, 1.5));
+      if (bone === 'chest' && energy > 800 && Math.random() < Math.min(0.8, 0.15 + energy / 9000)) this.tear(local.x > 0 ? 'armL' : 'armR', direction, strike);
+      this.health -= full;
     }
-    this.die(direction);
+
+    if (this.health <= 0) this.die(direction, strike);
+    else this.stagger(direction, local.x, strike);
+    return isLimb ? 80 + 0.1 * energy : 600 + 0.35 * energy;
   }
 
-  spray(position, direction, size)
+  /** Rocked by a hit that did not put it down */
+  stagger(direction, side, strike)
+  {
+    this.jolt = Math.min(0.42, 0.06 + 0.10 * Math.sqrt(strike.momentum));
+    this.push.copy(direction);
+    this.twist = Math.sign(side) * Math.min(1, Math.abs(side) / 0.15);
+    this.weave = 0; // Off on another line
+    this.angry = true;
+  }
+
+  spray(position, direction, size, strike)
   {
     DustCloudFactory.create(
     {
       kind: 'gore',
       position,
       color: BLOOD,
-      size,
+      size: size * strike.size,
+      amount: strike.size,
       normal: direction
     });
   }
@@ -362,7 +410,7 @@ export class Zombie
   }
 
   /** Take a limb off and send it flying */
-  tear(limb, direction)
+  tear(limb, direction, strike)
   {
     if (this.lost.has(limb)) return;
     const joint = ZombieFactory.joints[limb];
@@ -370,9 +418,15 @@ export class Zombie
     const look = this.copyLook();
     for (const part of ZombieFactory.parts[limb])
     {
-      ZombieFactory.gibs.push(new Gib(part, this, look, direction.clone().multiplyScalar(limb === 'head' ? between(2, 5) : between(1, 3.2))));
+      if (this.lost.has(part.bone)) continue; // Went earlier
+      ZombieFactory.gibs.push(new Gib(part, this, look, direction.clone().multiplyScalar((limb === 'head' ? between(2, 5) : between(1, 3.2)) * strike.size)));
     }
     for (const bone of LIMBS[limb]) this.lost.add(bone);
+    // Bullets go through where it was
+    for (const collider of this.colliders)
+    {
+      if (collider.on && this.lost.has(collider.bone)) this.enable(collider, false);
+    }
     // Everything past the joint shrinks to nothing, which leaves a stump
     this.bones[limb].scale.setScalar(1e-4);
     this.bleeding.push(
@@ -384,22 +438,24 @@ export class Zombie
   }
 
   /** All of it at once: every piece flies off on its own */
-  burst(point, direction)
+  burst(point, direction, strike)
   {
     // Raw wherever it comes apart
     this.wounds = 0;
     for (const [limb, joint] of Object.entries(ZombieFactory.joints)) this.wound(joint, STUMPS[limb.replace(/[LR]$/, '')] ?? 0.10);
     const look = this.copyLook();
+    const force = 0.5 + 0.5 * strike.size;
     for (const part of ['head', 'armL', 'armR', 'thighL', 'thighR', 'torso'].flatMap(name => ZombieFactory.parts[name]))
     {
-      const gib = new Gib(part, this, look, direction.clone().multiplyScalar(between(0.5, 2.5)));
+      if (this.lost.has(part.bone)) continue; // Already gone
+      const gib = new Gib(part, this, look, direction.clone().multiplyScalar(between(0.5, 2.5) * force));
       const out = gib.pivot.position.clone().sub(point);
-      gib.velocity.addScaledVector(out.normalize(), between(1.5, 4.5));
+      gib.velocity.addScaledVector(out.normalize(), between(1.5, 4.5) * force);
       ZombieFactory.gibs.push(gib);
     }
-    this.spray(point, direction, 2.4);
-    for (const bone of ['hips', 'chest']) this.spray(new THREE.Vector3().setFromMatrixPosition(this.bones[bone].matrixWorld), direction, 1.8);
-    this.die(direction);
+    this.spray(point, direction, 2.4, strike);
+    for (const bone of ['hips', 'chest']) this.spray(new THREE.Vector3().setFromMatrixPosition(this.bones[bone].matrixWorld), direction, 1.8, strike);
+    this.die(direction, strike);
     this.group.visible = false;
   }
 
@@ -415,9 +471,10 @@ export class Zombie
     }]));
   }
 
-  die(direction)
+  die(direction, strike)
   {
     this.state = 'dead';
+    this.slide.set(direction.x, 0, direction.z).multiplyScalar(strike.momentum / 30); // Some 70 kg, and a little for show
     this.clock = 0;
     for (const collider of this.colliders) this.enable(collider, false);
     // Away from the shot, as it faces it, but now and then it just folds up
@@ -454,12 +511,20 @@ export class Zombie
       sink = HEIGHT * this.size * (1 - up) ** 1.5;
       if (Math.random() < dt * 14) ZombieFactory.disturb(this.position, 0.5);
       if (up >= 1) this.state = 'walking';
+      this.pace = this.config.walkingSpeed;
     }
     else if (this.state === 'walking')
     {
       // Feet stay put on the ground. The clip is made for one of size 1.
-      this.action.setEffectiveTimeScale(this.speed / (this.config.walkingSpeed * this.size));
-      this.advance(this.speed * dt, dt);
+      if (this.angry && this.pace !== this.config.runningSpeed && this.jolt < 0.12)
+      {
+        this.pace = this.config.runningSpeed;
+        this.speed = this.pace * between(0.85, 1.15);
+        this.play('run', 0.3);
+      }
+      const speed = this.speed * Math.max(0, 1 - 4 * this.jolt); // A hit stops it for a moment
+      this.action.setEffectiveTimeScale(speed / (this.pace * this.size));
+      this.advance(speed * dt, dt);
       if (this.position.z > -this.config.endRange) this.vanish();
     }
     else if (this.state === 'dead' || this.state === 'gone')
@@ -469,11 +534,18 @@ export class Zombie
       if (left <= 0)
       {
         this.spawn();
+        this.update(0); // Into the ground at the new place, before anyone sees it
         return;
       }
     }
 
     this.mixer.update(dt);
+    this.jolt *= Math.exp(-3 * dt);
+    if (this.state === 'dead')
+    {
+      this.position.addScaledVector(this.slide, dt);
+      this.slide.multiplyScalar(Math.exp(-3 * dt));
+    }
     // Flat on the slope when down, upright on its feet
     this.tilt = this.state === 'dead' ? Math.min(1, this.clock * 1.5) : 0;
     const fx = Math.sin(this.heading) * 0.7,
@@ -484,6 +556,17 @@ export class Zombie
       } = this.position;
     this.group.position.set(x, ground(x, z) - sink, z);
     this.group.rotation.set(-this.tilt * Math.atan((ground(x + fx, z + fz) - ground(x - fx, z - fz)) / 1.4), this.heading, 0);
+    if (this.state !== 'dead' && this.jolt > 0.001)
+    {
+      // The top goes the way of the bullet, and a shoulder or hip that was hit goes first
+      const sin = Math.sin(this.heading),
+        cos = Math.cos(this.heading);
+      const ahead = this.push.x * sin + this.push.z * cos,
+        aside = this.push.x * cos - this.push.z * sin;
+      this.group.rotation.x += ahead * this.jolt;
+      this.group.rotation.z -= aside * this.jolt;
+      this.group.rotation.y -= ahead * this.twist * this.jolt * 1.5;
+    }
     this.settle();
     if (this.group.visible) this.bleed(dt);
   }
@@ -492,12 +575,22 @@ export class Zombie
   advance(distance, dt)
   {
     const p = this.position;
+    if (this.angry && (this.weave -= dt) <= 0)
+    {
+      // Cuts across to one side, then the other
+      this.weave = between(2.5, 5);
+      const limit = this.config.spread * 1.5;
+      this.side = p.x > limit ? -1 : p.x < -limit ? 1 : -(this.side ?? pick([-1, 1]));
+      this.goal = p.x + this.side * between(8, 22);
+    }
     const way = ZombieFactory.steer(p.x, p.z, this.goal);
     let turn = Math.atan2(way.x, way.z) - this.heading;
     turn = Math.atan2(Math.sin(turn), Math.cos(turn));
-    this.heading += THREE.MathUtils.clamp(turn, -this.config.turnSpeed * dt, this.config.turnSpeed * dt);
+    const most = this.config.turnSpeed * (this.angry ? 2.5 : 1) * dt;
+    this.heading += THREE.MathUtils.clamp(turn, -most, most);
     p.x += Math.sin(this.heading) * distance;
     p.z += Math.cos(this.heading) * distance;
+    keepOut(p, ZombieFactory.racks); // At a run it cannot always turn in time
   }
 
   /** Too close to the scope to draw: fade, and start over downrange */
@@ -582,6 +675,9 @@ export class ZombieFactory
 
   /** Boxes to walk around, {x0, x1, z0, z1} */
   static obstacles = [];
+
+  /** The racks and berms among them, as they stand */
+  static racks = [];
 
   /**
    * @param {THREE.Scene} scene
@@ -701,29 +797,11 @@ export class ZombieFactory
   static findObstacles()
   {
     const room = 1.0; // m, half a zombie and its arms
-    ZombieFactory.obstacles = Config.TARGET_RACKS_CONFIG.map(rack =>
+    ZombieFactory.racks = rackBoxes(0);
+    ZombieFactory.obstacles = ZombieFactory.racks.map(box => (
     {
-      const box = {
-        x0: rack.x - rack.rackWidth / 2 - 1.5,
-        x1: rack.x + rack.rackWidth / 2 + 1.5,
-        z0: rack.z - 1,
-        z1: rack.z + 1.5
-      };
-      const berm = bermShape(rack);
-      if (berm)
-      {
-        const half = berm.width / 2 + berm.side * 0.8;
-        box.x0 = Math.min(box.x0, berm.x - half);
-        box.x1 = Math.max(box.x1, berm.x + half);
-        box.z0 = berm.foot - berm.front - berm.depth - berm.back;
-        for (const heap of berm.heaps)
-        {
-          box.x0 = Math.min(box.x0, heap.x - heap.run);
-          box.x1 = Math.max(box.x1, heap.x + heap.run);
-        }
-      }
-      return box;
-    });
+      ...box
+    }));
     for (const marker of [...WindFlagFactory.getAll(), ...WindSockFactory.getAll()])
     {
       const

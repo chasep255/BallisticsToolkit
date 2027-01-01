@@ -13,6 +13,11 @@ import
   Trace
 }
 from './Trace.js';
+import
+{
+  wakeOf
+}
+from './Impact.js';
 
 // Spacing of the points that make up a bullet's trace
 const TRACE_STEP_S = 0.008;
@@ -46,6 +51,16 @@ export class Shot
     // Where along the flight the trace has been drawn to, and where the flight ended (seconds)
     this.traceTime = 0;
     this.endTime = Infinity;
+
+    // A bullet that went through or glanced off something flies on as a new shot
+    this.began = 0; // Seconds after the trigger
+    this.cleanBc = this.bulletParams.bc; // Before it hit anything
+    this.spin = this.bulletParams.spinRate || 0; // rad/s from the rifling, kept when it tumbles
+    this.told = false; // The HUD already has its result
+    this.hush = null; // 'all' or 'soft': later hits that would sound like an echo of the first
+
+    this.speedOfSound = this.atmosphere.getSpeedOfSound();
+    this.subsonic = null; // {time, x, y, z} where it dropped below the speed of sound
 
     // Initialize
     this.initialize();
@@ -129,8 +144,20 @@ export class Shot
       const point = trajectory.atTime(this.traceTime);
       if (!point) break;
       const state = point.getState();
-      const position = state.getPosition();
-      Trace.add(this, position.x, position.y, position.z, this.windGenerator, now - this.traceTime);
+      const position = state.getPosition(),
+        velocity = state.getVelocity();
+      const mach = velocity.magnitude() / this.speedOfSound;
+      if (mach < 1 && !this.subsonic)
+      {
+        this.subsonic = {
+          time: this.traceTime,
+          x: position.x,
+          y: position.y,
+          z: position.z
+        };
+      }
+      Trace.add(this, position.x, position.y, position.z, this.windGenerator, now - this.traceTime, wakeOf(this.bulletParams, mach));
+      velocity.delete();
       position.delete();
       state.delete();
       point.delete();

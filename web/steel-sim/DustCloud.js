@@ -14,7 +14,7 @@ import
 }
 from './Environment.js';
 
-const MAX_PUFFS = 640;
+const MAX_PUFFS = 900;
 const SHUTTER = 0.006; // s, how much of its path a flying fragment is smeared over
 
 const VERTEX = `
@@ -116,7 +116,8 @@ export class DustCloudFactory
    * @param {Object} options.color - {r, g, b} 0-255
    * @param {string} options.kind - 'dirt', 'splash' (lead on steel), 'chips', 'mist' or 'gore'
    * @param {number} options.size - Scale, 1 = a rifle bullet into dry ground
-   * @param {THREE.Vector3} [options.normal] - Surface normal, up by default. For gore, the way the bullet was going
+   * @param {number} [options.amount] - How much there is of it, 1 = as from a rifle bullet
+   * @param {THREE.Vector3} [options.normal] - Surface normal, up by default. For gore and mist, the way the bullet was going
    * @param {Object} [options.paint] - Paint knocked off by a splash, {r, g, b} 0-255
    */
   static create(options)
@@ -127,6 +128,7 @@ export class DustCloudFactory
       color,
       kind = 'dirt',
       size = 1,
+      amount = 1,
       normal = null,
       paint = null
     } = options;
@@ -134,22 +136,24 @@ export class DustCloudFactory
     const rgb = new THREE.Color().setRGB(color.r / 255, color.g / 255, color.b / 255, THREE.SRGBColorSpace);
     const n = normal ? normal.clone().normalize() : new THREE.Vector3(0, 1, 0);
     const emit = DustCloudFactory.emit;
+    const count = n => Math.round(n * THREE.MathUtils.clamp(amount, 0.5, 1.8));
     if (kind === 'dirt')
     {
       // A tall jet along the surface normal, a low skirt round it, and clods that fall back
-      for (let i = 0; i < 11; i++)
+      const jet = count(11);
+      for (let i = 0; i < jet; i++)
       {
-        const k = i / 10;
+        const k = i / (jet - 1);
         const v = new THREE.Vector3(bell() * 0.35, 0.8 + 3.0 * k, bell() * 0.35 + 0.35).addScaledVector(n, 1.2 * (1 - k)).multiplyScalar(size);
         emit(position, v, between(0.07, 0.15) * size, between(0.30, 0.62) * size, between(1.3, 3.2), rgb, between(0.45, 0.72), 0, 0);
       }
-      for (let i = 0; i < 5; i++)
+      for (let i = 0; i < count(5); i++)
       {
         const a = Math.random() * 6.283;
         emit(position, new THREE.Vector3(Math.cos(a) * 1.8, 0.5, Math.sin(a) * 1.8).multiplyScalar(size), 0.10 * size, 0.55 * size, between(0.9, 2.0), rgb, 0.42, 0, 0);
       }
       const dark = rgb.clone().multiplyScalar(0.45);
-      for (let i = 0; i < 12; i++)
+      for (let i = 0; i < count(12); i++)
       {
         const v = new THREE.Vector3(bell() * 0.8, between(1.8, 6.0), bell() * 0.8 + 0.5).multiplyScalar(size);
         emit(position, v, between(0.010, 0.026) * size, 0, between(0.5, 1.1), dark, 1, 1, 1);
@@ -157,22 +161,22 @@ export class DustCloudFactory
     }
     else if (kind === 'splash')
     {
-      DustCloudFactory.splash(position, n, rgb, size, paint);
+      DustCloudFactory.splash(position, n, rgb, size, paint, count);
     }
     else if (kind === 'chips')
     {
-      for (let i = 0; i < 9; i++)
+      for (let i = 0; i < count(9); i++)
       {
         const v = new THREE.Vector3(bell(), bell() + 1.2, bell()).multiplyScalar(0.8).addScaledVector(n, between(0.6, 2.4));
         emit(position, v, between(0.006, 0.018) * size, 0, between(0.3, 0.8), rgb, 1, 1, 1);
       }
-      for (let i = 0; i < 4; i++) emit(position, n.clone().multiplyScalar(between(0.4, 1.4)), 0.035 * size, 0.26 * size, between(0.4, 1.0), rgb, 0.4, 0, 0);
+      for (let i = 0; i < count(4); i++) emit(position, n.clone().multiplyScalar(between(0.4, 1.4)), 0.035 * size, 0.26 * size, between(0.4, 1.0), rgb, 0.4, 0, 0);
     }
     else if (kind === 'gore')
     {
       // Most leaves with the bullet, some comes back, and it all rains down
       const dark = rgb.clone().multiplyScalar(0.35);
-      for (let i = 0; i < 14; i++)
+      for (let i = 0; i < count(14); i++)
       {
         const v = new THREE.Vector3(bell() * 0.7, bell() * 0.6 + 0.9, bell() * 0.7).addScaledVector(n, between(-1.2, 3.5)).multiplyScalar(size);
         emit(position, v, between(0.05, 0.11) * size, between(0.25, 0.55) * size, between(0.35, 1.0), rgb, 0.75, 0.25, 0.25,
@@ -180,7 +184,7 @@ export class DustCloudFactory
           glow: 0.15
         });
       }
-      for (let i = 0; i < 46; i++)
+      for (let i = 0; i < count(46); i++)
       {
         const v = new THREE.Vector3(bell() * 1.3, bell() * 1.1 + 2.2, bell() * 1.3).addScaledVector(n, between(-2, 7)).multiplyScalar(0.6 + 0.4 * size);
         emit(position, v, between(0.010, 0.034) * size, 0, between(0.5, 1.2), i % 3 ? rgb : dark, 1, 1, 1,
@@ -193,9 +197,10 @@ export class DustCloudFactory
     }
     else
     {
-      for (let i = 0; i < 10; i++)
+      for (let i = 0; i < count(10); i++)
       {
-        const v = new THREE.Vector3(bell() * 0.5, bell() * 0.4 + 0.5, bell() * 0.5);
+        const v = new THREE.Vector3(bell() * 0.5, bell() * 0.4 + 0.5, bell() * 0.5).multiplyScalar(size);
+        if (normal) v.addScaledVector(n, between(-0.3, 2.2) * size); // Most goes out with the bullet
         emit(position, v, between(0.04, 0.09) * size, between(0.2, 0.45) * size, between(0.3, 0.9), rgb, 0.7, 0, 0);
       }
     }
@@ -205,7 +210,7 @@ export class DustCloudFactory
    * A bullet breaking up on steel. The lead leaves as a thin, very fast sheet along the plate that
    * the air stops within a meter. What flies down knocks dust off the ground under the target.
    */
-  static splash(position, n, lead, size, paint)
+  static splash(position, n, lead, size, paint, count)
   {
     const emit = DustCloudFactory.emit;
     const u = new THREE.Vector3(0, 1, 0).cross(n);
@@ -226,7 +231,7 @@ export class DustCloudFactory
       glow: 1.5
     });
     // Fragments too fast to see as anything but lines
-    for (let i = 0; i < 26; i++)
+    for (let i = 0; i < count(26); i++)
     {
       const speed = between(14, 52) * size;
       emit(from, fan(speed, speed * between(0.02, 0.16)), between(0.0018, 0.0042), 0, between(0.07, 0.20), i % 6 ? dark : lead, 0.8, 0, 0.8,
@@ -237,7 +242,7 @@ export class DustCloudFactory
       });
     }
     // Lead dust carried along by the sheet
-    for (let i = 0; i < 24; i++)
+    for (let i = 0; i < count(24); i++)
     {
       const speed = between(4, 20) * size;
       emit(from, fan(speed, speed * 0.1), between(0.014, 0.035) * size, between(0.25, 0.6) * size, between(0.16, 0.48), lead, between(0.40, 0.68), 0, 0,
@@ -254,7 +259,7 @@ export class DustCloudFactory
     if (paint)
     {
       const flake = new THREE.Color().setRGB(paint.r / 255, paint.g / 255, paint.b / 255, THREE.SRGBColorSpace);
-      for (let i = 0; i < 9; i++)
+      for (let i = 0; i < count(9); i++)
       {
         emit(from, fan(between(0.8, 4.5), between(0.5, 2.5)), between(0.002, 0.005), 0, between(0.3, 0.8), flake, 1, 1, 1);
       }
