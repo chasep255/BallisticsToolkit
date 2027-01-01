@@ -4,13 +4,13 @@ import * as THREE from 'three';
  * Environment - sun, sky, haze and the wind map that everything outdoors shares.
  */
 
-// Afternoon sun over the shooter's left shoulder: lights the plate faces and
-// throws shadows back onto the berms.
-export const SUN_DIRECTION = new THREE.Vector3(-0.52, 0.60, 0.61).normalize();
-const SUN_COLOR = new THREE.Color(1.0, 0.92, 0.79);
-const SUN_POWER = 4.3; // Light arriving face-on
-const SKY_FILL = new THREE.Color(0.60, 0.74, 1.0).multiplyScalar(0.46); // Light from the whole sky
-const GROUND_FILL = new THREE.Color(0.42, 0.36, 0.25).multiplyScalar(0.42); // Light bounced off the land
+// Late afternoon sun, 25 degrees up over the shooter's left shoulder: lights the plate faces,
+// throws long shadows and picks out every rise in the ground.
+export const SUN_DIRECTION = new THREE.Vector3(-0.78, 0.41, 0.48).normalize();
+const SUN_COLOR = new THREE.Color(1.0, 0.85, 0.65);
+const SUN_POWER = 6.6; // Light arriving face-on
+const SKY_FILL = new THREE.Color(0.56, 0.72, 1.0).multiplyScalar(0.36); // Light from the whole sky
+const GROUND_FILL = new THREE.Color(0.42, 0.35, 0.24).multiplyScalar(0.32); // Light bounced off the land
 
 const vec3 = (c) => `vec3(${(c.r ?? c.x).toFixed(4)}, ${(c.g ?? c.y).toFixed(4)}, ${(c.b ?? c.z).toFixed(4)})`;
 
@@ -159,7 +159,7 @@ export class Environment
     pmrem.dispose();
     skyScene.children[0].geometry.dispose();
     scene.environment = this.environmentTarget.texture;
-    scene.environmentIntensity = 0.85;
+    scene.environmentIntensity = 0.7;
     scene.background = null;
     scene.fog = new THREE.Fog(0x87a8d3, 1, 10000); // Values unused: see fog_fragment above
   }
@@ -291,7 +291,14 @@ export function createGroundMaterial(uniforms, textures, options = {})
       varying vec3 vNormalW;
       varying vec2 vUvG;
       varying float vDepth;
+      #ifdef BERM
+        attribute float shade;
+        varying float vShade;
+      #endif
       void main() {
+        #ifdef BERM
+          vShade = shade;
+        #endif
         vec4 w = modelMatrix * vec4(position, 1.0);
         vWorld = w.xyz;
         #ifdef BERM
@@ -311,6 +318,9 @@ export function createGroundMaterial(uniforms, textures, options = {})
       varying vec3 vNormalW;
       varying vec2 vUvG;
       varying float vDepth;
+      #ifdef BERM
+        varying float vShade;
+      #endif
       uniform sampler2D uGround, uNoise;
       uniform sampler2D uGrassColor, uGrassNormal, uDirtColor, uDirtNormal, uRockColor;
       uniform float uTime;
@@ -333,7 +343,7 @@ export function createGroundMaterial(uniforms, textures, options = {})
         float detail = smoothstep(0.35, 0.02, foot);
         #ifdef BERM
           vec3 n = normalize(vNormalW);
-          vec4 g = vec4(0.0, 0.0, 1.0, 1.0);
+          vec4 g = vec4(0.0, 0.0, vShade, 1.0);
           float wear = 1.2 - 1.15 * vUvG.x;
           // Side-on projection keeps the texture from smearing down the slope
           vec2 duv = mix(xz, vWorld.xy, step(0.72, abs(n.z))) / 1.25;
@@ -368,8 +378,52 @@ export function createGroundMaterial(uniforms, textures, options = {})
         #endif
         n = normalize(n + vec3(bump.x, 0.0, -bump.y) * 0.8 * detail);
         float sun = g.b * cloudSun(xz) * rackShadow(vWorld, vDepth);
-        vec3 light = SUN * max(dot(n, SUN_DIR), 0.0) * sun + skyLight(n.y) * (0.62 + 0.38 * g.b);
+        vec3 light = SUN * max(dot(n, SUN_DIR), 0.0) * sun + skyLight(n.y) * (0.45 + 0.55 * g.b);
         gl_FragColor = vec4(throughHaze(col * light, vDepth), 1.0);
+      }
+    `
+  });
+}
+
+/** Loose rocks: the color of the dirt they came out of, a little greyer */
+export function createRockMaterial(uniforms)
+{
+  return new THREE.ShaderMaterial(
+  {
+    uniforms,
+    vertexShader: `
+      attribute float aSun;
+      varying vec3 vWorld, vNormalW, vTone;
+      varying float vDepth, vUp;
+      uniform float uTime;
+      uniform sampler2D uNoise;
+      ${CLOUD_GLSL}
+      varying float vCloud;
+      void main() {
+        vec4 w = instanceMatrix * vec4(position, 1.0);
+        vWorld = w.xyz;
+        vNormalW = normalize(mat3(instanceMatrix) * normal);
+        vUp = position.y;
+        float r = fract(instanceMatrix[3].x * 7.31 + instanceMatrix[3].z * 3.17);
+        vTone = mix(vec3(0.27, 0.205, 0.14), vec3(0.25, 0.22, 0.18), r) * (0.75 + 0.5 * fract(r * 13.0));
+        vCloud = cloudSun(instanceMatrix[3].xz) * aSun;
+        vec4 v = viewMatrix * w;
+        vDepth = -v.z;
+        gl_Position = projectionMatrix * v;
+      }
+    `,
+    fragmentShader: `
+      precision highp float;
+      varying vec3 vWorld, vNormalW, vTone;
+      varying float vDepth, vUp, vCloud;
+      ${LIGHT_GLSL}
+      ${HAZE_GLSL}
+      ${RACK_SHADOW_GLSL}
+      void main() {
+        vec3 n = normalize(vNormalW);
+        float buried = smoothstep(-0.6, 0.5, vUp); // Dark where it sits in the dirt
+        vec3 light = SUN * max(dot(n, SUN_DIR), 0.0) * vCloud * rackShadow(vWorld, vDepth) + (skyLight(n.y) + SUN * (0.02 + 0.05 * vCloud)) * (0.4 + 0.8 * buried); // The sunlit dirt around it shines back
+        gl_FragColor = vec4(throughHaze(vTone * light, vDepth), 1.0);
       }
     `
   });
@@ -378,10 +432,10 @@ export function createGroundMaterial(uniforms, textures, options = {})
 /** Color of the grass cover, shared by the ground and the plants growing out of it */
 export const GRASS_TINT_GLSL = `
 vec3 grassTint(vec3 macro, vec2 xz) {
-  vec3 dry = mix(vec3(0.60, 0.49, 0.25), vec3(0.44, 0.40, 0.19), smoothstep(0.35, 0.65, macro.r));
+  vec3 dry = mix(vec3(0.58, 0.47, 0.27), vec3(0.42, 0.36, 0.20), smoothstep(0.35, 0.65, macro.r));
   // Greener down the middle of the valley where the water goes
   float green = smoothstep(0.42, 0.66, macro.g) * 0.55 + 0.42 * exp(-xz.x * xz.x / 2800.0);
-  return mix(dry, vec3(0.235, 0.32, 0.095), clamp(green, 0.0, 0.9));
+  return mix(dry, vec3(0.215, 0.245, 0.115), clamp(green, 0.0, 0.9));
 }
 `;
 

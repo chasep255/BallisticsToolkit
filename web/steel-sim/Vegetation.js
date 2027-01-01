@@ -78,9 +78,10 @@ const plantVertex = `
   uniform float uFlex, uTime;
   uniform vec3 uEye;
   varying vec2 vUv;
-  varying float vTip, vLight, vDepth, vFar;
+  varying float vTip, vLight, vSun, vDepth, vFar;
   varying vec3 vTone;
   uniform sampler2D uNoise, uWind;
+  ${LIGHT_GLSL}
   ${TERRAIN_GLSL}
   ${WIND_GLSL}
   ${GRASS_TINT_GLSL}
@@ -132,7 +133,11 @@ const plantVertex = `
     #else
       vTone = grassTint(macro, xz) * (0.80 + 0.45 * fract(rnd * 9.0));
     #endif
+    // The same slope light as the ground they stand on, so they do not look pasted there
+    vec3 slope = vec3(g.x * 2.0 - 1.0, 0.0, g.y * 2.0 - 1.0);
+    slope.y = sqrt(max(0.05, 1.0 - dot(slope.xz, slope.xz)));
     vLight = g.b;
+    vSun = g.b * (0.15 + 0.80 * max(dot(slope, SUN_DIR), 0.0));
     vUv = uv;
     vec4 v = viewMatrix * vec4(world, 1.0);
     vDepth = -v.z;
@@ -145,7 +150,7 @@ const plantFragment = `
   uniform sampler2D uCard, uNoise;
   uniform float uTime;
   varying vec2 vUv;
-  varying float vTip, vLight, vDepth, vFar;
+  varying float vTip, vLight, vSun, vDepth, vFar;
   varying vec3 vTone;
   ${LIGHT_GLSL}
   ${HAZE_GLSL}
@@ -164,7 +169,7 @@ const plantFragment = `
       vec3 c = mix(t.rgb, vec3(dot(t.rgb, vec3(0.4, 0.45, 0.15))), 0.7) * vTone * 2.5;
       float shade = mix(0.42 + 0.62 * vTip, 0.86 + 0.22 * vTip, vFar);
     #endif
-    vec3 light = SUN * 0.66 * vLight + skyLight(0.8);
+    vec3 light = SUN * vSun + skyLight(0.8) * (0.45 + 0.55 * vLight);
     gl_FragColor = vec4(throughHaze(c * light * shade, vDepth), a);
   }
 `;
@@ -515,7 +520,8 @@ const treeFragment = `
       col = t.rgb * uTint * vTint;
       // Light wraps round the crown and leaks through the edges
       float wrap = clamp((dot(n, SUN_DIR) + 0.35) / 1.35, 0.0, 1.0);
-      light = (SUN * wrap * vLight + skyLight(n.y)) * (0.30 + 0.70 * vInner);
+      // Low branches sit in the shade of the ones above
+      light = (SUN * wrap * vLight + skyLight(n.y)) * (0.30 + 0.70 * vInner) * (0.58 + 0.42 * smoothstep(1.0, 8.0, vLocal.y));
     }
     gl_FragColor = vec4(throughHaze(col * light, vDepth), a);
   }
@@ -601,7 +607,7 @@ export class Vegetation
       side: THREE.DoubleSide,
       alphaToCoverage: true
     });
-    this.treeMaterials = [treeMaterial('range_pine', [1.0, 1.06, 0.80]), treeMaterial('range_leaves', [0.95, 0.95, 0.66])];
+    this.treeMaterials = [treeMaterial('range_pine', [0.98, 0.98, 0.78]), treeMaterial('range_leaves', [0.68, 0.64, 0.50])];
     this.treeMeshes = [];
     this.setQuality(quality);
   }

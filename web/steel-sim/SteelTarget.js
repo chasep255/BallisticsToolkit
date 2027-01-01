@@ -87,6 +87,11 @@ export class SteelTarget
     if (width === undefined || width === null) throw new Error('Width is required');
     if (height === undefined || height === null) throw new Error('Height is required');
     this.width = Math.max(width, height); // Meters, for the sound of a hit
+    this.paint = {
+      r: 255,
+      g: 40,
+      b: 40
+    }; // The color btk.SteelTarget starts with, for the flakes a hit knocks off
 
     const btk = window.btk;
 

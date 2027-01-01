@@ -265,6 +265,38 @@ export function bermRise(shape, x, z)
   return rise + lump * 0.05 * edge - 0.10 * (1 - edge);
 }
 
+/**
+ * Gullies rain has cut down the sides of a berm, 0 = none to 1 = deepest. They run downhill from
+ * the crest and fan out round the ends.
+ */
+export function bermRut(shape, x, z)
+{
+  const crest = shape.foot - shape.front - shape.depth / 2;
+  const dx = x - shape.x;
+  const end = Math.max(-shape.width / 2, Math.min(shape.width / 2, dx));
+  const out = Math.hypot(dx - end, z - crest);
+  // Position around the berm, so the lines spread at the ends like spokes
+  const around = end + Math.atan2(dx - end, Math.abs(z - crest)) * 1.8 + (z < crest ? 40 : 0);
+  const wander = 0.35 * noise2(x * 0.9 + shape.seed, z * 0.9);
+  const line = 1 - Math.abs(noise2((around + wander) * 1.05 + shape.seed * 0.37, out * 0.16 + shape.seed));
+  const top = shape.depth / 2 + shape.front * 0.12;
+  return smoothstep(0.70, 0.98, line) * smoothstep(top, top + shape.front * 0.45, out) * (1 - 0.6 * shape.grass);
+}
+
+/** Sun reaching a point on or beside a berm past the berm itself, 0 to 1 with a soft edge */
+export function bermSunlight(shape, sun, x, z, rise)
+{
+  const flat = Math.hypot(sun.x, sun.z);
+  const climb = sun.y / flat;
+  let open = 1;
+  for (let s = 0.7; open > 0 && s * climb < shape.height * 1.3 - rise; s += 0.55 + s * 0.08)
+  {
+    const gap = rise + s * climb - Math.max(0, bermRise(shape, x + sun.x / flat * s, z + sun.z / flat * s));
+    open = Math.min(open, smoothstep(-0.25, 0.12, gap / (0.6 + 0.1 * s)));
+  }
+  return open;
+}
+
 export class Terrain
 {
   /**
@@ -516,33 +548,14 @@ export class Terrain
   }
 
   /**
-   * Ground texture: slope x, slope z, sunlight (1 = open), wear (1 = bare dirt).
+   * Ground texture: slope x, slope z, light (1 = open), wear (1 = bare dirt).
    * @param {THREE.Vector3} sun - Unit vector toward the sun
-   * @param {Object[]} trees - {x, z, scale} casting soft shade
+   * @param {Object[]} trees - {x, z, scale, broadleaf} casting shade
    */
   createGroundTexture(sun, trees)
   {
     const data = new Uint8Array(COLS * ROWS * 4);
-    const light = new Float32Array(COLS * ROWS).fill(1);
-    const shade = (x, z, radius, amount) =>
-    {
-      for (let r = 0; r < ROWS; r++)
-      {
-        const rz = Terrain.rowZ(r);
-        if (rz > z + radius) continue;
-        if (rz < z - radius) break;
-        for (let c = 0; c < COLS; c++)
-        {
-          const q = Math.hypot(Terrain.colX(c, rz) - x, rz - z) / radius;
-          if (q < 1) light[r * COLS + c] *= 1 - amount * (1 - q * q);
-        }
-      }
-    };
-    for (const t of trees)
-    {
-      const reach = 4.5 * t.scale / sun.y;
-      shade(t.x - sun.x * reach, t.z - sun.z * reach, Math.max(4.2 * t.scale, 3), 0.62);
-    }
+    const light = this.bakeLight(sun, trees);
     const n = new THREE.Vector3();
     for (let r = 0; r < ROWS; r++)
     {
@@ -563,6 +576,94 @@ export class Terrain
     texture.magFilter = THREE.LinearFilter;
     texture.needsUpdate = true;
     return texture;
+  }
+
+  /** Call fn(index, x, z) for every grid point in a box */
+  eachPoint(minX, maxX, minZ, maxZ, fn)
+  {
+    const rowAt = (z) => Math.log(1 + ROW_GROWTH * Math.max(0, ROW_START - z) / ROW_STEP) / ROW_GROWTH;
+    const last = Math.min(ROWS - 1, Math.floor(rowAt(minZ)));
+    for (let r = Math.max(0, Math.ceil(rowAt(maxZ))); r <= last; r++)
+    {
+      const z = Terrain.rowZ(r);
+      const width = Terrain.halfWidthAt(z);
+      const colAt = (x) => (Math.asinh(x / width * COL_WARP_SINH) / COL_WARP + 1) * 0.5 * (COLS - 1);
+      const end = Math.min(COLS - 1, Math.floor(colAt(maxX)));
+      for (let c = Math.max(0, Math.ceil(colAt(minX))); c <= end; c++) fn(r * COLS + c, Terrain.colX(c, z), z);
+    }
+  }
+
+  /**
+   * Work out once how much light reaches each grid point, so none of it costs anything while
+   * playing: long shadows from trees and berms, and the soft darkening where things meet the ground.
+   * @returns {Float32Array} 1 = open
+   */
+  bakeLight(sun, trees)
+  {
+    const light = new Float32Array(COLS * ROWS).fill(1);
+    const flat = Math.hypot(sun.x, sun.z);
+    const ax = -sun.x / flat, // The way shadows fall
+      az = -sun.z / flat;
+    const stretch = flat / sun.y; // Shadow length per meter of height
+
+    for (const t of trees)
+    {
+      const s = t.scale;
+      const length = 11.5 * s * stretch;
+      const reach = 4.5 * s;
+      const tipX = t.x + ax * length,
+        tipZ = t.z + az * length;
+      this.eachPoint(Math.min(t.x, tipX) - reach, Math.max(t.x, tipX) + reach, Math.min(t.z, tipZ) - reach, Math.max(t.z, tipZ) + reach, (i, x, z) =>
+      {
+        const dx = x - t.x,
+          dz = z - t.z;
+        const along = (dx * ax + dz * az) / length; // 0 at the trunk, 1 at the tip
+        const across = Math.abs(dx * az - dz * ax) / s;
+        let dark;
+        if (t.broadleaf) dark = 1 - smoothstep(0.45, 1.15, Math.hypot(across / 4.0, (along - 0.64) / 0.40));
+        else
+        {
+          // A pine throws a long spear
+          const wide = 2.9 * (1 - along) + 0.5;
+          dark = (1 - smoothstep(wide * 0.35, wide * 1.25, across)) * smoothstep(-0.10, 0.12, along) * (1 - smoothstep(0.82, 1.08, along));
+        }
+        // Little sky reaches the ground right under the branches
+        const under = 1 - smoothstep(0.3, 1, Math.hypot(dx, dz) / (3.0 * s));
+        light[i] *= (1 - 0.82 * dark) * (1 - 0.45 * under);
+      });
+    }
+    // Light finds its way into even the thickest woods
+    for (let i = 0; i < light.length; i++) light[i] = 0.16 + 0.84 * light[i];
+
+    for (const p of this.pads)
+    {
+      const shape = p.berm;
+      if (shape)
+      {
+        const length = shape.height * 1.3 * stretch;
+        this.eachPoint(shape.minX - 2 + Math.min(0, ax * length), shape.maxX + 2 + Math.max(0, ax * length),
+          shape.far - 2 + Math.min(0, az * length), shape.near + 2 + Math.max(0, az * length), (i, x, z) =>
+          {
+            const rise = Math.max(0, bermRise(shape, x, z));
+            // How much of the sky the dirt blocks
+            let wall = 0;
+            for (let k = 0; k < 6; k++)
+            {
+              const a = k * Math.PI / 3;
+              wall += Math.min(1, Math.max(0, bermRise(shape, x + Math.cos(a) * 1.3, z + Math.sin(a) * 1.3) - rise) / 1.3) / 6;
+            }
+            light[i] *= (0.3 + 0.7 * bermSunlight(shape, sun, x, z, rise)) * (1 - 0.8 * wall);
+          });
+      }
+      // Trampled, shaded ground right under the frame
+      const half = (p.flat - 1.6) / 2.2;
+      this.eachPoint(p.x - half - 1, p.x + half + 1, p.z - 1.2, p.z + 1.2, (i, x, z) =>
+      {
+        const away = Math.hypot(Math.max(0, Math.abs(x - p.x) - half), z - p.z);
+        light[i] *= 1 - 0.22 * (1 - smoothstep(0.2, 1.2, away));
+      });
+    }
+    return light;
   }
 
   /** How far traffic has worn the grass away: the service track and the target pads */

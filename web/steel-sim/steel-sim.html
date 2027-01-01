@@ -381,7 +381,7 @@
 
             <strong>Graphics:</strong><br>
             - <strong>Auto</strong> (default) picks a level from your graphics hardware and steps down by itself if the frame rate stays below about 42 per second. On very slow machines it can go below Low, to a softer picture<br>
-            - <strong>High / Medium / Low</strong> fix the level. Lower levels thin out the grass, simplify the trees, sky and blur, and render at a lower resolution. Low also turns off target shadows<br>
+            - <strong>High / Medium / Low</strong> fix the level. Lower levels thin out the grass and loose rocks, simplify the trees, sky and blur, and render at a lower resolution. Low also turns off target shadows<br>
             - Changes apply at once. Ballistics, wind and target behavior are the same at every level<br><br>
             <strong>Mirage/Optical Effects:</strong><br>
             - Toggle via the checkbox in the settings bar<br>
@@ -453,13 +453,14 @@
             - Targets use momentum transfer with linear and angular damping<br><br>
 
             <strong>Rendering:</strong><br>
-            - Each scope is its own 3D view, then an optics pass (trace, mirage, focus blur), then the reticle on top<br>
+            - Each scope is its own 3D view, then an optics pass (trace, mirage, focus blur, color grade), then the reticle on top<br>
             - Three.js WebGL with high dynamic range color and MSAA (4× on High and Medium, 2× on Low)<br>
-            - Each target frame has its own shadow map, redrawn only while something on it moves<br>
+            - Each target frame has its own shadow map, redrawn only while something on it moves. Tree and berm shadows are worked out once, while loading<br>
             - Grass, trees and wind markers bend with the same wind field the bullet flies through<br><br>
             <strong>Impact Detection:</strong><br>
             - Spatial binning system (10m bins) for efficient collision detection<br>
-            - Raycasting from trajectory segments detects target intersections<br><br>
+            - Raycasting from trajectory segments detects target intersections<br>
+            - The ground is a grid of heights, checked every 2 ms of flight. Grass, trees and loose rocks do not stop bullets<br><br>
 
             <strong>Mirage Model:</strong><br>
             - The line of sight is split into 4 to 8 slabs of air (by graphics level), each moving with the wind sampled at its own distance plus a steady rise of warm air<br>

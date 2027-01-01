@@ -74,6 +74,11 @@ class Plate
     this.thickness = thickness;
     this.steelTarget = new btk.SteelTarget(diameter, diameter, thickness, true, TEXTURE_SIZE);
     this.steelTarget.setColors(...color, 140, 140, 140);
+    this.paint = {
+      r: color[0],
+      g: color[1],
+      b: color[2]
+    };
     this.steelTarget.initializeTexture();
     this.mass = this.steelTarget.getMass(); // kg
     this.position = new THREE.Vector3();

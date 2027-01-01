@@ -11,6 +11,7 @@ const LEVELS = {
     grass: 1, // Plant density
     brush: 1,
     treeDetail: 1,
+    rocks: 1, // Share of the loose rocks on the berms
     linkSides: [12, 5], // Chain link mesh: steps around the oval, sides of the wire
     terrainStep: 1, // Use every n-th ground grid line
     fineSky: true,
@@ -26,6 +27,7 @@ const LEVELS = {
     grass: 0.45,
     brush: 0.7,
     treeDetail: 0.6,
+    rocks: 0.6,
     linkSides: [8, 4],
     terrainStep: 1,
     fineSky: false,
@@ -41,6 +43,7 @@ const LEVELS = {
     grass: 0.12,
     brush: 0.3,
     treeDetail: 0.28,
+    rocks: 0.25,
     linkSides: [6, 3],
     terrainStep: 2,
     fineSky: false,
@@ -62,6 +65,7 @@ LEVELS.lowest = {
   supersample: 0.55,
   grass: 0.04,
   brush: 0,
+  rocks: 0,
   blurTaps: 6,
   airSlabs: 3
 };

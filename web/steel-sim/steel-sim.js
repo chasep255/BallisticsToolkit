@@ -756,7 +756,7 @@ class SteelSimulator
     this.requestShaders(); // These take the longest, and can go on while the rest gets built
 
     // Dust and splash use the landscape's noise texture
-    DustCloudFactory.initialize(this.scene, this.landscape.uniforms);
+    DustCloudFactory.initialize(this.scene, this.landscape.uniforms, (x, z) => this.landscape.getHeightAt(x, z));
     this.createFlyCamBullet();
 
     await loadingBar.step(0.34, 'Putting up wind flags');
@@ -1291,7 +1291,9 @@ class SteelSimulator
               color: Config.METAL_DUST_CONFIG.color,
               kind: Config.METAL_DUST_CONFIG.kind,
               size: Config.METAL_DUST_CONFIG.size,
-              normal
+              // The side the bullet came from
+              normal: new THREE.Vector3(normal.x, normal.y, normal.z).multiplyScalar(normal.x * velocity.x + normal.y * velocity.y + normal.z * velocity.z > 0 ? -1 : 1),
+              paint: target.paint
             });
             // No impact mark on steel targets
           }
@@ -1300,6 +1302,7 @@ class SteelSimulator
     }
 
     // Merge all berms into a single mesh and register for impact detection
+    BermFactory.setRockShare(this.quality.level.rocks);
     BermFactory.mergeBerms(this.scene, this.impactDetector);
 
     // Merge all range signs into single meshes with texture atlas and register for impact detection
@@ -2116,6 +2119,7 @@ class SteelSimulator
   {
     if (!this.landscape || !this.scope) return;
     this.landscape.setQuality(level);
+    BermFactory.setRockShare(level.rocks);
     SteelTargetFactory.setLinkSides(level.linkSides);
     this.compositionRenderer.setPixelRatioLimit(level.pixelRatio);
     this.scope.setQuality(level);

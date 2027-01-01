@@ -34,6 +34,7 @@ const PATTERN_DETAIL = 2; // Finest mip level used
 const DRIFT_SHARE = 0.7;
 const DRIFT_REACH = 400; // m, evens out how much faster near air streams past than far air
 const RISE = 0.7; // m/s, warm air climbing
+const CHURN_WIDTH = 3; // mils one tile of eddies in a bullet's wake covers
 
 // Shimmer is too fine to see at low magnification. View heights in mils:
 const FOV_CLEAR = 42; // None at this and wider, about 8x
@@ -120,6 +121,10 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
       uTrailCount:
       {
         value: 0
+      },
+      uAim:
+      {
+        value: new THREE.Vector2()
       }
     },
     vertexShader: `
@@ -141,6 +146,7 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
       uniform vec4 uTrailBox[${TRACE_TRAILS}]; // left, bottom, right, top
       uniform vec2 uTrailRange[${TRACE_TRAILS}]; // first and last point
       uniform int uTrailCount;
+      uniform vec2 uAim; // Where the scope points, mils, wrapped to the eddy tile
 
       float sceneDistance(vec2 uv) {
         float z = textureLod(uDepth, uv, 0.0).r;
@@ -151,6 +157,23 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
       vec3 film(vec3 x) {
         x *= 0.88;
         return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+      }
+
+      // Color grade, the last touch on the finished picture: shadows lean toward the blue of the
+      // sky and highlights toward the sun, and contrast goes up a little. Dirt and grass get duller and
+      // the sky richer, while paint, already vivid, is left alone so the targets stand out.
+      vec3 grade(vec3 c) {
+        c = sqrt(c); // About how bright it looks to the eye
+        c *= vec3(0.985, 1.0, 1.045); // Takes some yellow off the dry grass
+        float l = dot(c, vec3(0.30, 0.59, 0.11));
+        c += (1.0 - smoothstep(0.05, 0.55, l)) * vec3(-0.016, -0.002, 0.024);
+        c += smoothstep(0.50, 0.95, l) * vec3(0.016, 0.004, -0.014);
+        float hi = max(c.r, max(c.g, c.b)), lo = min(c.r, min(c.g, c.b));
+        float vivid = (hi - lo) / max(hi, 0.01);
+        float earth = smoothstep(0.02, 0.14, c.g - c.b); // Red plates stay out of this, even pale with haze
+        c = clamp(mix(vec3(l), c, 1.0 + mix(0.20, -0.30, earth) * (1.0 - smoothstep(0.62, 0.85, vivid))), 0.0, 1.0);
+        c = mix(c, c * c * (3.0 - 2.0 * c), 0.30);
+        return c * c;
       }
 
       void main() {
@@ -185,13 +208,18 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
           }
         }
 
-        // Trace: the pressure wake bends light along the flown path
+        // Trace: the pressure wake bends light along the flown path. Seen nearly end-on, many
+        // stretches of it cover the same spot. Averaging them, led by the strongest, keeps it a thin
+        // streak. Adding them up would make the whole middle of the view swell.
         float vapor = 0.0;
         vec2 wake = vec2(0.0);
+        float total = 0.0;
         for (int n = 0; n < ${TRACE_TRAILS}; n++) {
           if (n >= uTrailCount) break;
           vec4 box = uTrailBox[n];
           if (any(lessThan(m, box.xy)) || any(greaterThan(m, box.zw))) continue;
+          // Small eddies, fixed to the air and not to the scope
+          vec2 churn = (textureLod(uNoise, (m + uAim) / ${CHURN_WIDTH.toFixed(1)}, 0.0).rg - 0.5) / 0.17;
           int last = int(uTrailRange[n].y + 0.5);
           for (int i = int(uTrailRange[n].x + 0.5); i < last; i++) {
             vec4 a = uTrace[i], b = uTrace[i + 1];
@@ -202,11 +230,16 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
             float x = length(off) / radius;
             if (x < ${TRACE_REACH.toFixed(1)}) {
               float rim = smoothstep(${TRACE_REACH.toFixed(1)}, 1.0, x) * smoothstep(0.25, 0.95, x);
-              wake += normalize(off + 1e-5) * radius * strength * 0.07 * (rim - 0.55 * smoothstep(0.75, 0.0, x));
-              vapor = max(vapor, strength * (smoothstep(1.0, 0.0, x) * 0.40 + rim * 0.26));
+              float core = smoothstep(1.0, 0.0, x);
+              float weight = strength * strength * (rim + core) + 1e-5;
+              // A thin streak needs a sharper bend to show at all
+              wake += weight * (radius + 0.0022 * uFovMil) * strength * (off / (length(off) + 1e-4) * (0.34 * rim - 0.20 * core) + churn * 0.13 * (core + 0.5 * rim));
+              total += weight;
+              vapor = max(vapor, strength * (core * 0.44 + rim * 0.13) * (1.0 + 0.22 * clamp(churn.y, -1.5, 1.5)));
             }
           }
         }
+        if (total > 0.0) wake /= total;
 
         // A ripple, never a smear: at most 0.25% of the view, however close the bullet is
         float most = 0.0025 * uFovMil;
@@ -234,7 +267,7 @@ export function createOpticsMaterial(sceneTexture, depthTexture, noiseTexture)
 
         // The edge of the eyepiece is a little darker
         col *= 1.0 - 0.30 * smoothstep(0.55, 1.0, length(vUv - 0.5) * 2.0);
-        gl_FragColor = vec4(film(col), 1.0);
+        gl_FragColor = vec4(grade(film(col)), 1.0);
         #include <colorspace_fragment>
       }
     `,
@@ -289,6 +322,7 @@ export class ScopeOptics
 
     camera.matrixWorld.extractBasis(this.right, this.up, this.forward);
     this.forward.negate();
+    u.uAim.value.set(Math.atan2(this.forward.x, -this.forward.z) * 1000 % CHURN_WIDTH, Math.asin(this.forward.y) * 1000 % CHURN_WIDTH);
     const zoomed = THREE.MathUtils.smoothstep(1 / fovMil, 1 / FOV_CLEAR, 1 / FOV_FULL);
     if (!state.effects || zoomed === 0)
     {
