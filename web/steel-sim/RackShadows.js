@@ -94,6 +94,29 @@ export class RackShadows
     });
   }
 
+  /**
+   * A shadow for something that stands still. Comes second where a tile added before covers the same place.
+   * @returns {function()} Takes it away again. The last one added has to go first.
+   */
+  addPlace({ center, half })
+  {
+    if (this.tiles.length >= MAX_RACKS) return () =>
+    {};
+    const i = this.tiles.push(
+    {
+      rack: null,
+      center,
+      half,
+      dirty: true
+    }) - 1;
+    this.uniforms.uShadowRack.value[i].set(center.x, center.y, center.z, this.enabled ? half : 0);
+    return () =>
+    {
+      this.tiles.length = i;
+      this.uniforms.uShadowRack.value[i].w = 0;
+    };
+  }
+
   setEnabled(enabled)
   {
     this.enabled = enabled;
@@ -125,7 +148,7 @@ export class RackShadows
     {
       const i = (this.next + k) % this.tiles.length;
       const tile = this.tiles[i];
-      if (tile.rack.getTargets().some(t => t.isMoving())) tile.dirty = true;
+      if (tile.rack?.getTargets().some(t => t.isMoving())) tile.dirty = true;
       if (!tile.dirty || budget === 0) continue;
       tile.dirty = false;
       budget--;

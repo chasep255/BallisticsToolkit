@@ -33,6 +33,11 @@ import
 from './ScopeOptics.js';
 import
 {
+  createShooter
+}
+from './Shooter.js';
+import
+{
   WindArrows,
   WIND_FASTEST,
   WIND_GRADIENT
@@ -83,6 +88,7 @@ export class ShotAnalysis
     this.showWind = true;
     this.target = new THREE.Vector3(); // What the camera turns around
     this.pointers = new Map();
+    this.shade = []; // Each takes away one of the shadows of the shooter
     this.size = new THREE.Vector2();
     this.createPage();
   }
@@ -260,6 +266,7 @@ export class ShotAnalysis
     this.screenCamera = new THREE.Camera();
     this.drawPath();
     this.drawWind();
+    this.addShooter();
     this.tell(measured, moa);
     this.root.hidden = false;
     this.root.focus(
@@ -278,12 +285,10 @@ export class ShotAnalysis
     this.pointers.clear();
     this.scene.remove(this.things);
     this.landscape.getSurroundings().removeFromParent(); // Kept for next time
-    this.things.traverse(object =>
-    {
-      object.geometry?.dispose();
-      object.material?.dispose();
-    });
+    this.discard(this.things);
     this.things = null;
+    for (const remove of this.shade.reverse()) remove();
+    this.shade = [];
     this.marks.replaceChildren();
     this.markers = [];
     this.picture.dispose();
@@ -300,6 +305,47 @@ export class ShotAnalysis
     {};
     this.close();
     this.root.remove();
+  }
+
+  /** The rifle the path comes out of, and the man behind it. He turns up as soon as his model is here. */
+  async addShooter()
+  {
+    const
+    {
+      things,
+      landscape
+    } = this;
+    try
+    {
+      const shooter = await createShooter(
+      {
+        muzzle: this.record.legs[0].points[0],
+        groundAt: this.surfaceAt,
+        uniforms: landscape.uniforms
+      });
+      if (this.things !== things)
+      {
+        this.discard(shooter); // Closed or on another shot by now
+        return;
+      }
+      things.add(shooter);
+      this.shade = shooter.userData.shade.map(place => landscape.shadows.addPlace(place));
+      landscape.shadows.redraw();
+      this.toDraw = DRAWS;
+    }
+    catch (error)
+    {
+      console.warn('[ShotAnalysis] No model of the shooter:', error); // The rest works without him
+    }
+  }
+
+  discard(group)
+  {
+    group.traverse(object =>
+    {
+      object.geometry?.dispose();
+      object.material?.dispose();
+    });
   }
 
   // ===== THE PATH =====
