@@ -408,7 +408,7 @@ export async function createShooter({ muzzle, groundAt, uniforms })
   for (const mesh of group.children) mesh.layers.enable(SHADOW_LAYER);
   group.userData.shade = [
   {
-    center: new THREE.Vector3(0, -0.1, 1.45).add(group.position),
+    center: new THREE.Vector3(0, -0.1, 1.38).add(group.position),
     half: 1.75
   },
   {
