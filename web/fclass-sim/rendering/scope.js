@@ -20,6 +20,7 @@ import
 }
 from '../core/virtual-coords.js';
 import { finishPicture } from './light.js';
+import { WakePass } from './trace.js';
 
 /**
  * Reticle color choices. Values are raw framebuffer RGB (0..1): the reticle is
@@ -137,10 +138,12 @@ export class Scope
     this.mirageIntensity = config.mirageIntensity ?? 1.0;
     this.mirageEnabled = this.mirageIntensity > 0;
     this.mirageEffect = new MirageEffect(this.renderer, this.mirageIntensity);
+    this.wakePass = new WakePass(this.renderer);
   }
 
   /**
-   * Create WebGL render targets for this scope: the scene as it is, and as seen through mirage.
+   * Create WebGL render targets for this scope: the scene as it is, as seen through mirage, and with
+   * a bullet's wake in front.
    * Half float keeps the light linear and unclipped until finishPicture() sets the exposure.
    */
   createRenderTarget(size)
@@ -157,6 +160,11 @@ export class Scope
       samples: this.quality.msaaSamples
     });
     this.mirageTarget = new THREE.WebGLRenderTarget(size, size,
+    {
+      ...options,
+      depthBuffer: false
+    });
+    this.wakeTarget = new THREE.WebGLRenderTarget(size, size,
     {
       ...options,
       depthBuffer: false
@@ -1018,8 +1026,9 @@ export class Scope
   /**
    * Render scope to its render target with mirage effect
    * @param {Object} windGenerator - Wind generator for mirage effect
+   * @param {BulletTrace|null} trace - The wake of a bullet in the air
    */
-  render(windGenerator)
+  render(windGenerator, trace = null)
   {
     this.updateCamera();
 
@@ -1069,7 +1078,13 @@ export class Scope
       this.mirageEffect.update(this.currentFOV, windGenerator, intersection, viewPitch);
       this.mirageEffect.apply(this.sceneTarget.texture, this.mirageTarget);
     }
-    this.viewMesh.material.map = (useMirage ? this.mirageTarget : this.sceneTarget).texture;
+    let picture = (useMirage ? this.mirageTarget : this.sceneTarget).texture;
+    if (trace && !trace.isEmpty)
+    {
+      this.wakePass.apply(trace, this.camera, picture, this.wakeTarget);
+      picture = this.wakeTarget.texture;
+    }
+    this.viewMesh.material.map = picture;
 
     this.renderer.setRenderTarget(null);
   }
@@ -1248,6 +1263,10 @@ export class Scope
     this.sceneTarget = null;
     this.mirageTarget?.dispose();
     this.mirageTarget = null;
+    this.wakeTarget?.dispose();
+    this.wakeTarget = null;
+    this.wakePass?.dispose();
+    this.wakePass = null;
 
     // Dispose mirage effect
     if (this.mirageEffect)

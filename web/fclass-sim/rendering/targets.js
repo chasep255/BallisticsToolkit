@@ -14,6 +14,12 @@ import { outdoors } from './light.js';
 const LOG_PREFIX_SCORING = '[Scoring]';
 const LOG_PREFIX_TARGET = '[Target]';
 
+const YARDS_PER_INCH = 1 / 36;
+const SCORING_DISC_INCHES = 6;
+// Share of a marker's picture that the disc itself covers. The rest is room for its shadow.
+const DISC_SHARE = 0.8;
+const DISC_COLORS = { white: '#f4f2ea', black: '#131313', orange: '#ff3600' };
+
 export class TargetRenderer
 {
   // Default target configuration
@@ -72,13 +78,12 @@ export class TargetRenderer
     this.pendingNewSpotterData = null; // Store new shot data for when target raises
     this.spotterRelativeX = 0; // Spotter position relative to target center
     this.spotterRelativeY = 0;
-    this.spotterDistance = 0;
     this.onAnimationComplete = null; // Callback when target finishes raising
 
     // F-Class scoring disc system
     this.scoringDiscs = []; // Array of scoring disc meshes
-    this.discGeometry = null; // Shared geometry for all discs
-    this.discMaterial = null; // Shared material for all discs
+    this.discGeometry = null; // Shared by the spotter and the scoring discs
+    this.discMaterials = {}; // By color
 
     // Shared resources
     this.targetTexture = null;
@@ -130,13 +135,7 @@ export class TargetRenderer
       }
     }
 
-    // Remove last shot marker
-    if (this.lastShotMarker)
-    {
-      this.scene.remove(this.lastShotMarker);
-      this.lastShotMarker.geometry.dispose();
-      this.lastShotMarker.material.dispose();
-    }
+    this.clearLastShotMarker();
 
     // Dispose shared geometry
     if (this.targetGeometry)
@@ -159,16 +158,14 @@ export class TargetRenderer
 
     // Dispose scoring discs
     this.clearScoringDiscs();
-    if (this.discGeometry)
+    this.discGeometry?.dispose();
+    this.discGeometry = null;
+    for (const material of Object.values(this.discMaterials))
     {
-      this.discGeometry.dispose();
-      this.discGeometry = null;
+      material.map.dispose();
+      material.dispose();
     }
-    if (this.discMaterial)
-    {
-      this.discMaterial.dispose();
-      this.discMaterial = null;
-    }
+    this.discMaterials = {};
 
     this.targetFrames = [];
     this.targetAnimationStates = [];
@@ -535,8 +532,7 @@ export class TargetRenderer
     this.userTarget = this.targetFrames[centerTargetIndex];
     this.userTargetIndex = centerTargetIndex;
 
-    // Initialize scoring disc resources
-    this.initializeScoringDiscResources();
+    this.initializeDiscResources();
   }
 
   /**
@@ -757,26 +753,16 @@ export class TargetRenderer
               // Store relative position for new spotter
               this.spotterRelativeX = this.pendingNewSpotterData.relativeX;
               this.spotterRelativeY = this.pendingNewSpotterData.relativeY;
-              this.spotterDistance = this.pendingNewSpotterData.distance;
 
               // Only place a spotter if the shot actually hit the target board;
               // a complete miss (off the frame) leaves no hole to mark, so the
               // marker would just float in the air.
               if (this.isOnBoard(this.spotterRelativeX, this.spotterRelativeY))
               {
-                const spotterDiameterYards = this.spotterDistance * 0.25 / 3438;
-                const spotterRadiusYards = spotterDiameterYards / 2;
-
-                const markerGeometry = new THREE.SphereGeometry(spotterRadiusYards, 8, 8);
-                const markerMaterial = new THREE.MeshStandardMaterial(
-                {
-                  color: new THREE.Color(1.0, 0.35, 0.0),
-                  emissive: new THREE.Color(1.0, 0.0, 0.0),
-                  emissiveIntensity: 0.8,
-                  toneMapped: false
-                });
-
-                this.lastShotMarker = new THREE.Mesh(markerGeometry, markerMaterial);
+                this.lastShotMarker = this.createDisc(
+                  this.spotterColor(this.spotterRelativeX, this.spotterRelativeY),
+                  this.spotterInches(this.pendingNewSpotterData.distance)
+                );
                 this.scene.add(this.lastShotMarker);
                 // Position will be updated in updateSpotterPosition()
               }
@@ -935,9 +921,7 @@ export class TargetRenderer
   {
     if (this.lastShotMarker)
     {
-      this.scene.remove(this.lastShotMarker);
-      this.lastShotMarker.geometry.dispose();
-      this.lastShotMarker.material.dispose();
+      this.scene.remove(this.lastShotMarker); // Its geometry and material are shared
       this.lastShotMarker = null;
     }
   }
@@ -1006,59 +990,112 @@ export class TargetRenderer
     this.lastShotMarker.position.set(
       targetCenter.x + this.spotterRelativeX,
       targetCenter.y + this.spotterRelativeY,
-      targetCenter.z + 0.15 // Slightly in front of target
+      targetCenter.z + 0.07 // Just off the face, pegged into the bullet hole
     );
   }
 
-  // ===== F-CLASS SCORING DISC SYSTEM =====
+  // ===== SPOTTER AND SCORING DISCS =====
 
   /**
-   * Initialize shared resources for scoring discs
+   * Spotter size. The rules allow up to 3 inches to 600 yards and 5 beyond. F-Class crews use
+   * smaller ones, which leave the X ring in sight.
    */
-  initializeScoringDiscResources()
+  spotterInches(distance)
   {
-    // Disc size: consistent 6 inches diameter (convert to yards: 6/36 = 0.167 yards)
-    const discDiameterYards = 6.0 / 36.0;
-    const discRadiusYards = discDiameterYards / 2.0;
+    if (distance > 600) return 3;
+    return distance > 400 ? 1.5 : 1;
+  }
 
-    // Create shared geometry (thin cylinder for flat disc appearance)
-    this.discGeometry = new THREE.CylinderGeometry(
-      discRadiusYards, // radiusTop
-      discRadiusYards, // radiusBottom
-      0.01, // height (very thin)
-      16 // radialSegments
-    );
-
-    // Rotate geometry 90 degrees so disc faces forward (along Z axis)
-    this.discGeometry.rotateX(Math.PI / 2);
-
-    // Create shared material (bright orange, MeshBasicMaterial is unlit so always visible)
-    this.discMaterial = new THREE.MeshBasicMaterial(
-    {
-      color: new THREE.Color(1.5, 0.16, 0), // Fluorescent orange, to stand out from the cardboard
-      toneMapped: false,
-      polygonOffset: true, // A disc is very close to the frame it hangs on
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -4,
-      side: THREE.DoubleSide // Visible from both sides
-    });
-
+  /** White spotters mark hits in the aiming black, black ones hits anywhere else */
+  spotterColor(relativeX, relativeY)
+  {
+    const ring = this.btkTarget.getAimingBlackRing();
+    if (ring <= 0) return 'black';
+    const radius = getBTK().Conversions.metersToYards(this.btkTarget.getRingInnerDiameter(ring)) / 2;
+    return Math.hypot(relativeX, relativeY) < radius ? 'white' : 'black';
   }
 
   /**
-   * Create a single scoring disc at specified position
+   * Picture of a painted disc on its peg, with its shadow on the target behind. The sun is up and to the left.
    */
-  createScoringDisc(x, y, z)
+  createDiscTexture(color)
   {
-    if (!this.discGeometry || !this.discMaterial)
+    const size = 256,
+      middle = size / 2,
+      radius = middle * DISC_SHARE;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const context = canvas.getContext('2d');
+    const circle = (x, y, r, fill) =>
     {
-      console.error('Scoring disc resources not initialized');
-      return null;
+      context.fillStyle = fill;
+      context.beginPath();
+      context.arc(x, y, r, 0, 2 * Math.PI);
+      context.fill();
+    };
+    context.filter = 'blur(4px)';
+    circle(middle + 11, middle + 10, radius, 'rgba(0, 0, 0, 0.55)');
+    context.filter = 'none';
+    circle(middle, middle, radius, DISC_COLORS[color]);
+    // The rim catches the sun on one side and turns away from it on the other
+    const rim = context.createLinearGradient(middle - radius, middle - radius, middle + radius, middle + radius);
+    rim.addColorStop(0.2, 'rgba(255, 255, 255, 0.35)');
+    rim.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
+    rim.addColorStop(0.8, 'rgba(0, 0, 0, 0.4)');
+    context.strokeStyle = rim;
+    context.lineWidth = 7;
+    context.beginPath();
+    context.arc(middle, middle, radius - 3.5, 0, 2 * Math.PI);
+    context.stroke();
+    // End of the peg that holds it in the hole
+    circle(middle + 3, middle + 3, size * 0.05, 'rgba(0, 0, 0, 0.45)');
+    circle(middle, middle, size * 0.045, '#a98a5c');
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    return texture;
+  }
+
+  /**
+   * Initialize what the discs share
+   */
+  initializeDiscResources()
+  {
+    this.discGeometry = new THREE.PlaneGeometry(1 / DISC_SHARE, 1 / DISC_SHARE); // Disc of one yard
+    for (const color of Object.keys(DISC_COLORS))
+    {
+      const map = this.createDiscTexture(color);
+      const material = new THREE.MeshStandardMaterial(
+      {
+        map,
+        roughness: 0.8,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true, // A disc is very close to the target it hangs on
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -4
+      });
+      if (color === 'orange')
+      {
+        // Fluorescent paint turns some of the daylight's UV into orange
+        material.emissive.set(0xffffff);
+        material.emissiveMap = map;
+        material.emissiveIntensity = 0.5;
+      }
+      this.discMaterials[color] = outdoors(material, this.uniforms, { key: 'plain' });
     }
+  }
 
-    const disc = new THREE.Mesh(this.discGeometry, this.discMaterial);
-    disc.position.set(x, y, z);
-    disc.renderOrder = 2; // Render after target but before UI
+  /**
+   * @param {string} color - From DISC_COLORS
+   * @param {number} inches - Diameter
+   */
+  createDisc(color, inches)
+  {
+    const disc = new THREE.Mesh(this.discGeometry, this.discMaterials[color]);
+    disc.scale.setScalar(inches * YARDS_PER_INCH);
+    disc.renderOrder = color === 'orange' ? 2 : 3; // The spotter goes over a scoring disc
     return disc;
   }
 
@@ -1070,9 +1107,8 @@ export class TargetRenderer
   discPositionsForScore(score, isX)
   {
     const frameHalfSize = this.cfg.targetSize / 2; // Discs sit at the frame corners/edges
-    const gapInches = 1.0; // 1 inch gap between disc and frame edge
-    const gapYards = gapInches / 36.0; // Convert to yards
-    const discRadiusYards = (6.0 / 36.0) / 2.0; // 6 inch disc radius in yards
+    const gapYards = YARDS_PER_INCH; // 1 inch gap between disc and frame edge
+    const discRadiusYards = SCORING_DISC_INCHES * YARDS_PER_INCH / 2;
     const edgePos = frameHalfSize - gapYards - discRadiusYards; // Position discs with 1" gap from edge
 
     if (score < 5)
@@ -1146,27 +1182,18 @@ export class TargetRenderer
     const targetX = targetCenter.x;
     const targetY = targetCenter.y;
 
-    // Z position in front of target but behind shot marker (marker is at +0.1)
-    const discZ = targetCenter.z + 0.1;
+    const discZ = targetCenter.z + 0.06; // Just off the face, behind the spotter
 
     // Create and add disc(s)
     for (const pos of this.discPositionsForScore(score, isX))
     {
-      const disc = this.createScoringDisc(
-        targetX + pos.x,
-        targetY + pos.y,
-        discZ
-      );
-
-      if (disc)
-      {
-        // Store relative position so we can update disc as target moves
-        disc.userData.relativeX = pos.x;
-        disc.userData.relativeY = pos.y;
-
-        this.scene.add(disc);
-        this.scoringDiscs.push(disc);
-      }
+      const disc = this.createDisc('orange', SCORING_DISC_INCHES);
+      disc.position.set(targetX + pos.x, targetY + pos.y, discZ);
+      // Store relative position so we can update disc as target moves
+      disc.userData.relativeX = pos.x;
+      disc.userData.relativeY = pos.y;
+      this.scene.add(disc);
+      this.scoringDiscs.push(disc);
     }
   }
 

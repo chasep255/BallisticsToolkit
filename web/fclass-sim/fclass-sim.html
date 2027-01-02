@@ -92,7 +92,7 @@
       <div class="param-item"><label for="length" title="Bullet length in inches">Len (in)</label><input type="number" id="length" value="1.4" step="0.01" min="0.1" max="5.0" title="Bullet length in inches"></div>
       <div class="param-item"><label for="twist" title="Barrel twist rate in inches per turn; positive = right-hand, negative = left-hand">Twist (in/turn)</label><input type="number" id="twist" value="8.0" step="0.1" min="-20" max="20" title="Barrel twist rate in inches per turn; positive = right-hand, negative = left-hand"></div>
       <div class="param-item" style="display: flex; align-items: center; gap: 8px;"><input type="checkbox" id="enableSpinEffects" checked style="width: auto; margin: 0;"><label for="enableSpinEffects" style="margin: 0; font-weight: normal;" title="Enable spin drift and crosswind jump effects.">Enable Spin Effects</label></div>
-      <div class="param-item" style="display: flex; align-items: center; gap: 8px;"><input type="checkbox" id="showBulletTrace" checked style="width: auto; margin: 0;"><label for="showBulletTrace" style="margin: 0; font-weight: normal;" title="Show the bullet glow / vapor trail as it travels downrange.">Show Bullet Trace</label></div>
+      <div class="param-item" style="display: flex; align-items: center; gap: 8px;"><input type="checkbox" id="showBulletTrace" checked style="width: auto; margin: 0;"><label for="showBulletTrace" style="margin: 0; font-weight: normal;" title="Show the wake the bullet leaves in the air, seen through both scopes.">Show Bullet Trace</label></div>
       <div class="param-item" data-no-persist style="display: flex; align-items: center; gap: 8px;"><input type="checkbox" id="remotePlayEnable" style="width: auto; margin: 0;"><label for="remotePlayEnable" style="margin: 0; font-weight: normal;" title="Stream this sim to another person who plays it remotely. Set up the connection before starting so the match clock doesn't run during setup.">Host Remote Play <span style="color:#b06000;">(Beta)</span></label></div>
       <div class="param-item" style="display: flex; align-items: center;"><a href="#" id="resetDefaults" style="color: #007bff; text-decoration: none; font-size: 13px; cursor: pointer;" title="Reset all parameters to default values">Reset to Defaults</a></div>
     </div>
@@ -176,7 +176,8 @@
             <strong>Firing:</strong><br>
             - <kbd>Space</kbd> Fire shot (disabled while target is down)<br>
             - With the <strong>Recoil</strong> parameter set, each shot kicks the aim up and settles to a small residual you must correct (hold or re-aim) before the next shot, set it to None to disable<br>
-            - The <strong>Recoil</strong>, <strong>Show Bullet Trace</strong>, <strong>Mirage</strong>, and <strong>Reticle Color</strong> parameters all take effect immediately, no restart needed<br><br>
+            - The <strong>Recoil</strong>, <strong>Show Bullet Trace</strong>, <strong>Mirage</strong>, and <strong>Reticle Color</strong> parameters all take effect immediately, no restart needed<br>
+            - With <strong>Show Bullet Trace</strong> on, both scopes show the wake the bullet leaves in the air. It climbs, drops into the target, drifts with the wind and fades, and turns faint once the bullet drops below the speed of sound<br><br>
 
             <strong>Gamepad (optional, Xbox / standard mapping):</strong><br>
             - Just connect a controller and press a button, it works alongside the keyboard, nothing to enable<br>
@@ -415,7 +416,7 @@
             - Start with calm wind conditions to learn the basics<br>
             - Use the spotting scope to observe flags, mirage, and shot impacts<br>
             - Compare mirage and flags at different distances for wind gradients<br>
-            - Watch the red shot marker to see your last impact<br>
+            - Your last impact is marked with a spotter disc, white in the black and black elsewhere. The orange disc at the edge shows its value<br>
             - Make small adjustments to your aim point (1/8 MOA per arrow keypress)<br>
             - Pay attention to wind flag behavior along the entire range<br>
             - Higher BC bullets drift less in the wind<br>

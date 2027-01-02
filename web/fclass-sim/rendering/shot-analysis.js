@@ -10,6 +10,7 @@ import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { getBTK } from '../core/btk.js';
 import { finishPicture } from './light.js';
+import { createShooter } from './shooter.js';
 import { WIND_FASTEST, WIND_GRADIENT, WindArrows } from './wind-arrows.js';
 
 const FOV = 46; // degrees, along the shorter side of the picture
@@ -245,6 +246,7 @@ export class ShotAnalysis
     this.bullet = createBullet();
     this.things.add(this.bullet);
     this.scene.add(this.things);
+    this.addShooter();
     this.environment.showSurroundings(true);
     this.tell(label);
     this.root.hidden = false;
@@ -261,12 +263,7 @@ export class ShotAnalysis
     this.pointers.clear();
     this.scene.remove(this.things);
     this.environment.showSurroundings(false);
-    this.things.traverse((object) =>
-    {
-      object.geometry?.dispose();
-      object.material?.dispose();
-      if (object.isInstancedMesh) object.dispose();
-    });
+    this.discard(this.things);
     this.things = null;
     this.marks.replaceChildren();
     this.markers = [];
@@ -284,6 +281,38 @@ export class ShotAnalysis
     this.close();
     window.removeEventListener('resize', this.onResize);
     this.root.remove();
+  }
+
+  /** The rifle the path comes out of, and the man behind it. He turns up as soon as his model is here. */
+  async addShooter()
+  {
+    const { things, environment } = this;
+    try
+    {
+      const shooter = await createShooter(
+      {
+        muzzle: this.record.path[0],
+        groundAt: (x, z) => environment.getTerrainHeight(x, z),
+        ground: environment.createGroundMaterial('BERM')
+      });
+      things.add(shooter);
+      if (this.things === things) this.toDraw = DRAWS;
+      else this.discard(shooter); // Closed or on another shot by now
+    }
+    catch (error)
+    {
+      console.warn('[ShotAnalysis] No model of the shooter:', error); // The rest works without him
+    }
+  }
+
+  discard(group)
+  {
+    group.traverse((object) =>
+    {
+      object.geometry?.dispose();
+      object.material?.dispose();
+      if (object.isInstancedMesh) object.dispose();
+    });
   }
 
   // ===== THE PATH =====

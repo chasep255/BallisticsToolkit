@@ -14,8 +14,10 @@ import
   ShotSolver
 }
 from '../core/shot-solver.js';
+import { BulletTrace } from './trace.js';
 
 const LOG_PREFIX_SHOT = '[Shot]';
+const TRACE_STEP_S = 0.008; // Spacing of the points that make up a bullet's trace
 
 export class BallisticsEngine
 {
@@ -28,12 +30,14 @@ export class BallisticsEngine
 
     // Ballistic parameters
     this.distance = config.distance;
+    this.muzzleHeight = config.muzzleHeight ?? 0; // yards, in the world
     this.showBulletTrace = config.showBulletTrace ?? true;
 
     // Headless solver owns the WASM objects and the shot math
     this.solver = null;
     this.btkTarget = null;
     this.bulletDiameter = 0;
+    this.muzzleEnergy = 0;
 
     // Rifle scope aim
     this.rifleScopeYaw = 0;
@@ -44,9 +48,7 @@ export class BallisticsEngine
     this.bulletMesh = null;
     this.bulletGeometry = null;
     this.bulletMaterial = null;
-    this.bulletGlowSprite = null;
-    this.bulletGlowTexture = null;
-    this.bulletGlowMaterial = null;
+    this.trace = null; // The bullet's wake, drawn by the scopes
     this.pendingShotData = null;
 
     // Callbacks
@@ -61,10 +63,11 @@ export class BallisticsEngine
     // Get BTK target from target system
     this.btkTarget = this.targets.getBtkTarget();
     this.bulletDiameter = bulletParams.diameterInches;
+    this.muzzleEnergy = bulletParams.weightGrains * bulletParams.mvFps ** 2 / 450437; // ft-lb
 
     // Get target center from target system (Three.js coords in yards). The
-    // player's muzzle is at the origin, so the world center is also the
-    // solver's bullet-relative center.
+    // player's muzzle is at x = 0, z = 0 and the solver wants the center
+    // relative to it.
     const targetCenter = this.targets.getUserTargetCenter();
     if (!targetCenter)
     {
@@ -75,10 +78,12 @@ export class BallisticsEngine
     {
       windGenerator: this.windGenerator,
       distanceYards: this.distance,
+      muzzleHeight: this.muzzleHeight,
       btkTarget: this.btkTarget,
       verbose: true
     });
-    this.solver.setup(bulletParams, targetCenter);
+    this.solver.setup(bulletParams, { x: targetCenter.x, y: targetCenter.y - this.muzzleHeight, z: targetCenter.z });
+    this.trace = new BulletTrace(this.windGenerator, this.bulletDiameter, this.solver.speedOfSound);
   }
 
   // ===== SHOT FIRING =====
@@ -98,7 +103,7 @@ export class BallisticsEngine
     }
 
     // Play shot sound immediately via ResourceManager
-    ResourceManager.audio.playSound('shot1');
+    ResourceManager.audio.playShot(this.muzzleEnergy);
 
     // Sample wind at shooter position for logging
     const wind = sampleWindAtThreeJsPosition(this.windGenerator, 0, 0, 0);
@@ -141,43 +146,14 @@ export class BallisticsEngine
     return this.solver ? this.solver.getLastTrajectory() : null;
   }
 
-  /**
-   * Toggle the bullet trace (glow sprite) live. Enabling takes effect on the
-   * next shot (the sprite is created lazily in startBulletAnimation); disabling
-   * hides any current sprite immediately.
-   */
+  /** Turn the bullet trace on or off, also for a bullet in the air */
   setShowBulletTrace(enabled)
   {
     this.showBulletTrace = enabled === true;
-    if (!this.showBulletTrace && this.bulletGlowSprite)
-    {
-      this.bulletGlowSprite.visible = false;
-    }
+    if (!this.showBulletTrace) this.trace?.clear();
   }
 
   // ===== BULLET ANIMATION =====
-
-  createBulletGlowTexture()
-  {
-    const canvas = document.createElement('canvas');
-    canvas.width = 128;
-    canvas.height = 128;
-    const ctx = canvas.getContext('2d');
-
-    // Create radial gradient for motion blur effect
-    const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-    gradient.addColorStop(0, 'rgba(255, 255, 255, 0.3)'); // Very faint white center
-    gradient.addColorStop(0.2, 'rgba(200, 200, 200, 0.2)'); // Light gray
-    gradient.addColorStop(0.5, 'rgba(150, 150, 150, 0.1)'); // Faint gray
-    gradient.addColorStop(0.8, 'rgba(100, 100, 100, 0.05)'); // Very faint
-    gradient.addColorStop(1, 'rgba(0, 0, 0, 0)'); // Transparent edge
-
-    ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, 128, 128);
-
-    this.bulletGlowTexture = new THREE.CanvasTexture(canvas);
-    return this.bulletGlowTexture;
-  }
 
   startBulletAnimation()
   {
@@ -213,36 +189,15 @@ export class BallisticsEngine
       this.scene.add(this.bulletMesh);
     }
 
-    // Create pressure wave glow sprite (the visible bullet trace)
-    if (this.showBulletTrace && !this.bulletGlowSprite)
-    {
-      const glowTexture = this.createBulletGlowTexture();
-      this.bulletGlowMaterial = new THREE.SpriteMaterial(
-      {
-        map: glowTexture,
-        transparent: true,
-        blending: THREE.NormalBlending, // Subtle blur instead of bright glow
-        depthWrite: false
-      });
-      this.bulletGlowSprite = new THREE.Sprite(this.bulletGlowMaterial);
-      // Make blur larger for motion trail effect
-      const glowSize = btk.Conversions.inchesToYards(this.bulletDiameter) * 15.0;
-      this.bulletGlowSprite.scale.set(glowSize, glowSize, 1);
-      this.scene.add(this.bulletGlowSprite);
-    }
-
-    // Make bullet and glow visible for new animation. The glow sprite is created
-    // once and reused, so gate its visibility on the current toggle (not just its
-    // existence), otherwise unchecking the trace mid-match wouldn't stick on the
-    // next shot.
     this.bulletMesh.visible = true;
-    if (this.bulletGlowSprite) this.bulletGlowSprite.visible = this.showBulletTrace;
+    this.trace.clear();
 
     // Animation state
     const totalTimeS = this.getLastTrajectory().getTotalTime();
     this.bulletAnim = {
       totalTimeS,
-      startTimeS: null // Will be set on first update
+      startTimeS: null, // Will be set on first update
+      traceTimeS: 0 // How far along the flight the trace has been laid down
     };
 
     // Initialize position at t=0
@@ -260,8 +215,31 @@ export class BallisticsEngine
 
   }
 
+  /** Lay down the trace for the part of the flight up to t seconds */
+  extendTrace(t)
+  {
+    const btk = getBTK();
+    const trajectory = this.getLastTrajectory();
+    const anim = this.bulletAnim;
+    while (anim.traceTimeS < t)
+    {
+      anim.traceTimeS = Math.min(t, anim.traceTimeS + TRACE_STEP_S);
+      const point = trajectory.atTime(anim.traceTimeS);
+      if (point === undefined) break;
+      const state = point.getState();
+      const position = state.getPosition();
+      const velocity = state.getVelocity();
+      this.trace.add(btkToThreeJsPosition(position), btk.Conversions.mpsToFps(velocity.magnitude()), t - anim.traceTimeS);
+      velocity.delete();
+      position.delete();
+      state.delete();
+      point.delete();
+    }
+  }
+
   updateBulletAnimation()
   {
+    this.trace?.update(ResourceManager.time.getDeltaTime()); // Hangs in the air a moment after the hit
     if (!this.bulletAnim || !this.bulletMesh || !this.getLastTrajectory()) return false;
 
     const gameTime = ResourceManager.time.getElapsedTime();
@@ -288,18 +266,18 @@ export class BallisticsEngine
       const posBtk = stateAnim.getPosition();
       const pos = btkToThreeJsPosition(posBtk); // Convert meters to yards
       this.bulletMesh.position.set(pos.x, pos.y, pos.z);
-      if (this.bulletGlowSprite) this.bulletGlowSprite.position.set(pos.x, pos.y, pos.z);
       posBtk.delete();
       stateAnim.delete();
       optPoint.delete();
     }
 
+    if (this.showBulletTrace) this.extendTrace(t);
+    else this.bulletAnim.traceTimeS = t;
+
     // Check if animation is complete
     if (t >= this.bulletAnim.totalTimeS)
     {
-      // Hide bullet mesh and glow
       this.bulletMesh.visible = false;
-      if (this.bulletGlowSprite) this.bulletGlowSprite.visible = false;
 
       // Process shot completion
       if (this.pendingShotData && this.onShotComplete)
@@ -334,9 +312,7 @@ export class BallisticsEngine
   /** Hide a bullet in flight, and bring it back */
   showBullet(shown)
   {
-    const flying = shown && this.isBulletAnimating();
-    if (this.bulletMesh) this.bulletMesh.visible = flying;
-    if (this.bulletGlowSprite) this.bulletGlowSprite.visible = flying && this.showBulletTrace;
+    if (this.bulletMesh) this.bulletMesh.visible = shown && this.isBulletAnimating();
   }
 
   /**
@@ -359,13 +335,6 @@ export class BallisticsEngine
       this.bulletMesh = null;
     }
 
-    // Remove and dispose bullet glow sprite
-    if (this.bulletGlowSprite)
-    {
-      this.scene.remove(this.bulletGlowSprite);
-      this.bulletGlowSprite = null;
-    }
-
     // Dispose geometries
     if (this.bulletGeometry)
     {
@@ -380,19 +349,6 @@ export class BallisticsEngine
       this.bulletMaterial = null;
     }
 
-    if (this.bulletGlowMaterial)
-    {
-      this.bulletGlowMaterial.dispose();
-      this.bulletGlowMaterial = null;
-    }
-
-    // Dispose textures
-    if (this.bulletGlowTexture)
-    {
-      this.bulletGlowTexture.dispose();
-      this.bulletGlowTexture = null;
-    }
-
     // Dispose the solver (owns the WASM objects)
     if (this.solver)
     {
@@ -403,6 +359,7 @@ export class BallisticsEngine
     // Clear references
     this.btkTarget = null;
     this.bulletAnim = null;
+    this.trace = null;
     this.pendingShotData = null;
   }
 }

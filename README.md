@@ -58,7 +58,7 @@ Client-side web-based ballistics calculator and simulation suite for long-range 
 - **Advanced Wind Simulation** - Multi‑octave curl noise with advection and multiple presets (see Wind Generator)
 - **Spin Effects** - Spin drift and crosswind jump included in trajectory calculations and trace visualizations
 - **Match-Style Scoring** - Authentic target animation, detailed scorecard with per-section impact (grouping) diagrams
-- **Shot Analysis** - Stop the match and look at any shot on the range itself from any side: its path, the wind and flags as they were when it was fired, and how much of the miss came from the aim, from the rifle and load, and from the wind
+- **Shot Analysis** - Stop the match and look at any shot on the range itself from any side: its path from the shooter on the firing line to the target, the wind and flags as they were when it was fired, and how much of the miss came from the aim, from the rifle and load, and from the wind
 - **Remote Play (Beta)** - Host a match and stream the live view (and audio) to another person who plays it remotely. The host shares a single invite link; connections are brokered by the free PeerJS service and the audio/video is peer-to-peer (no account). In Pair Fire the host plays Player 1 and the remote player plays Player 2, with turn-gated controls
 - **Immersive Environment** - Mown lanes between woods, with grass, trees, clouds and cloth flags all moved by the same wind field the bullet flies through, dynamic audio, comprehensive HUD
 - **Debug Mode** - Add `?debug=1` to URL for rapid testing (1-min matches, 2 shots)

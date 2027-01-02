@@ -8,9 +8,9 @@ const LOG_PREFIX = '[AudioManager]';
 // Audio manifest - all audio files to load
 const AUDIO_MANIFEST = {
   // Shot sounds
-  shot1:
+  long_shot:
   {
-    path: '../audio/shot1.mp3',
+    path: '../audio/long_shot.mp3',
     type: 'oneshot'
   },
 
@@ -60,6 +60,25 @@ const AUDIO_MANIFEST = {
     type: 'loop'
   }
 };
+
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+/**
+ * The rifle going off. Volume, pitch, weight and length all follow the energy at the muzzle,
+ * the same way as in the steel sim.
+ * @param {number} energy - foot-pounds
+ * @returns {Object} volume, playback rate, boom (dB added below 220 Hz), ring (s it takes to die off)
+ */
+function reportOf(energy)
+{
+  const share = energy / 2434; // 1 = 6.5 Creedmoor
+  return {
+    volume: clamp(0.7 * share ** 0.45, 0.12, 2.2),
+    rate: clamp(share ** -0.11, 0.7, 1.45),
+    boom: clamp(9 * Math.log10(share), -16, 11),
+    ring: clamp(0.6 * share ** 0.5, 0.08, 2.4)
+  };
+}
 
 // Helper to get random background shot sound ID (avoiding repeats)
 let lastBgShotId = null;
@@ -234,6 +253,37 @@ export class AudioManager
       console.error(`${LOG_PREFIX} Failed to play sound ${id}:`, error);
       return null;
     }
+  }
+
+  /**
+   * The shooter's own rifle
+   * @param {number} energy - At the muzzle, foot-pounds
+   */
+  playShot(energy)
+  {
+    const buffer = this.audioBuffers.get('long_shot');
+    if (!buffer) return;
+    const report = reportOf(energy);
+    const context = this.initializeContext();
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = report.rate;
+    const boom = context.createBiquadFilter();
+    boom.type = 'lowshelf';
+    boom.frequency.value = 220;
+    boom.gain.value = report.boom;
+    const gain = context.createGain();
+    gain.gain.setValueAtTime(report.volume, context.currentTime);
+    gain.gain.setTargetAtTime(0, context.currentTime + 0.05, report.ring);
+    source.connect(boom).connect(gain).connect(this.masterGain);
+    this.activeSources.add(source);
+    source.onended = () =>
+    {
+      this.activeSources.delete(source);
+      gain.disconnect();
+    };
+    source.start();
+    source.stop(context.currentTime + 0.05 + report.ring * 7);
   }
 
   /**

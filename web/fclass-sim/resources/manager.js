@@ -15,7 +15,7 @@
  * 6. "Start Game" button is enabled when resources are ready
  * 
  * Usage:
- * - Audio: ResourceManager.audio.playSound('shot1')
+ * - Audio: ResourceManager.audio.playSound('scope_click')
  * - Time: ResourceManager.time.getElapsedTime()
  * - Textures: ResourceManager.textures.getTexture('range_grass_color')
  */

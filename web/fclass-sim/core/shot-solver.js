@@ -29,6 +29,7 @@ export class ShotSolver
    * @param {Object} config
    * @param {Object} config.windGenerator - BTK WindGenerator (not owned)
    * @param {number} config.distanceYards - range to the target line
+   * @param {number} [config.muzzleHeight] - where bullets start, yards up in the world
    * @param {Object} config.btkTarget - BTK Target for scoring (not owned)
    * @param {boolean} [config.verbose] - log per-shot details (player path)
    */
@@ -36,6 +37,7 @@ export class ShotSolver
   {
     this.windGenerator = config.windGenerator;
     this.distance = config.distanceYards;
+    this.muzzleHeight = config.muzzleHeight ?? 0;
     this.btkTarget = config.btkTarget;
     this.verbose = config.verbose === true;
 
@@ -54,7 +56,7 @@ export class ShotSolver
     this.rifleAccuracyMoa = 0;
 
     // Target center relative to the bullet's start (Three.js coords, yards).
-    // For a lane at startXYards the target sits at (startXYards + x, y, z).
+    // For a lane at startXYards the target sits at (startXYards + x, muzzleHeight + y, z).
     this.targetCenterLocal = null;
 
     // Shot tracking for logging
@@ -198,7 +200,7 @@ export class ShotSolver
    * @param {number} opts.pitchRad - vertical aim adjustment (+ = up)
    * @param {number} [opts.startXYards] - lane crossrange of the muzzle; the
    *   bullet flies through that lane's wind and is scored against a target at
-   *   (startXYards + targetCenterLocal.x, targetCenterLocal.y)
+   *   (startXYards + targetCenterLocal.x, muzzleHeight + targetCenterLocal.y)
    * @returns {{relativeX:number, relativeY:number, mvFps:number, impactVelocityFps:number}|null}
    */
   solveShot(opts)
@@ -302,7 +304,7 @@ export class ShotSolver
       // Create bullet with varied initial state - start from this lane's muzzle.
       // The wind-aware simulation samples wind at the bullet's true world
       // position, so starting at the lane x flies through that lane's wind.
-      bulletStartPos = threeJsToBtkPosition(startXYards, 0, 0);
+      bulletStartPos = threeJsToBtkPosition(startXYards, this.muzzleHeight, 0);
 
       variedBullet = new btk.Bullet(
         this.zeroedBullet,
@@ -365,7 +367,7 @@ export class ShotSolver
 
       // Impact relative to this lane's target center (X=horizontal, Y=vertical)
       const relativeX = bulletPos.x - (startXYards + this.targetCenterLocal.x); // yards
-      const relativeY = bulletPos.y - this.targetCenterLocal.y; // yards
+      const relativeY = bulletPos.y - (this.muzzleHeight + this.targetCenterLocal.y); // yards
 
       if (this.verbose)
       {

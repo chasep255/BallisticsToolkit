@@ -894,6 +894,7 @@ class FClassSimulator
   static RANGE_TOTAL_WIDTH = 200;
   static RANGE_LANE_WIDTH = 50;
   static POLE_INTERVAL = 100;
+  static MUZZLE_HEIGHT = 0.4; // Yards above the ground, lying behind the rifle
   static PITS_HEIGHT = Range.PITS_HEIGHT;
   static PITS_DEPTH = Range.PITS_DEPTH;
   static PITS_OFFSET = Range.PITS_OFFSET;
@@ -1501,8 +1502,8 @@ class FClassSimulator
     }
 
     // 2) Render all scopes to their textures with mirage effect
-    if (this.spottingScope) this.spottingScope.render(this.windGenerator);
-    if (this.rifleScope) this.rifleScope.render(this.windGenerator);
+    if (this.spottingScope) this.spottingScope.render(this.windGenerator, this.ballistics?.trace);
+    if (this.rifleScope) this.rifleScope.render(this.windGenerator, this.ballistics?.trace);
 
     // Update wind info text
     this.updateWindInfoText();
@@ -1793,6 +1794,7 @@ class FClassSimulator
         targets: this.targets,
         windGenerator: this.windGenerator,
         distance: this.distance,
+        muzzleHeight: this.environment.getTerrainHeight(0, 0) + FClassSimulator.MUZZLE_HEIGHT,
         showBulletTrace: this.showBulletTrace,
         onShotComplete: (shotData) => this.onShotComplete(shotData)
       });
