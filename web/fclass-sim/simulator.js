@@ -7,8 +7,7 @@ import
   waitForBTK,
   getBTK,
   sampleWindAtThreeJsPosition,
-  threeJsToBtkPosition,
-  btkToThreeJsPosition
+  threeJsToBtkPosition
 }
 from './core/btk.js';
 
@@ -23,6 +22,8 @@ import
   GraphicsPresets
 }
 from './core/graphics-presets.js';
+import { ShotRecord } from './core/shot-record.js';
+import { ShotAnalysis } from './rendering/shot-analysis.js';
 import { createSettingsCookies } from '../settings-cookies.js';
 
 const SettingsCookies = createSettingsCookies('fclass_sim_');
@@ -165,6 +166,11 @@ import
 from './rendering/environment.js';
 import
 {
+  finishPicture
+}
+from './rendering/light.js';
+import
+{
   BallisticsEngine
 }
 from './rendering/ballistics.js';
@@ -184,7 +190,7 @@ import
   RemoteHost
 }
 from './core/remote-host.js';
-import { KEY_LEGEND_HTML, SIM_DISCLAIMER_HTML } from './ui/key-legend.js';
+import { ANALYSIS_LEGEND_HTML, KEY_LEGEND_HTML, SIM_DISCLAIMER_HTML } from './ui/key-legend.js';
 import { GamepadController } from './core/gamepad.js';
 import
 {
@@ -573,7 +579,7 @@ function setupUI()
 
   // Inject the shared keyboard legend + disclaimer (also used by the viewer).
   const keyLegend = document.getElementById('keyLegend');
-  if (keyLegend) keyLegend.innerHTML = KEY_LEGEND_HTML + SIM_DISCLAIMER_HTML;
+  if (keyLegend) keyLegend.innerHTML = KEY_LEGEND_HTML + ANALYSIS_LEGEND_HTML + SIM_DISCLAIMER_HTML;
 
   // ===== Remote Play (host) =====
   setupRemotePlayUI();
@@ -644,6 +650,13 @@ function setupUI()
   document.getElementById('windHUDBtn').addEventListener('click', () =>
   {
     if (webglGame) webglGame.toggleWindHUD();
+  });
+
+  // Shot analysis button
+  document.getElementById('analyzeBtn').addEventListener('click', (event) =>
+  {
+    event.currentTarget.blur(); // The space bar would press it again
+    if (webglGame) webglGame.toggleAnalysis();
   });
 
   // Pause/Resume button
@@ -881,23 +894,15 @@ class FClassSimulator
   static RANGE_TOTAL_WIDTH = 200;
   static RANGE_LANE_WIDTH = 50;
   static POLE_INTERVAL = 100;
-  static PITS_HEIGHT = 3;
-  static PITS_DEPTH = 1;
-  static PITS_OFFSET = 5;
+  static PITS_HEIGHT = Range.PITS_HEIGHT;
+  static PITS_DEPTH = Range.PITS_DEPTH;
+  static PITS_OFFSET = Range.PITS_OFFSET;
 
   // === TARGET ANIMATION ===
   static TARGET_GAP_ABOVE_PITS = Range.TARGET_GAP_ABOVE_PITS; // Gap between target bottom and pit top when raised
   // Frame size and the resulting target-center height are per-target (the frame
   // scales with the paper face), so they are computed in start() as
   // this.frameSize / this.targetCenterHeight rather than fixed here.
-
-  // Ground/scenery
-  static GROUND_EXTENSION_BEYOND_TARGETS = 2500; // yards (extends to mountains)
-
-  // Shadow camera bounds
-  static SHADOW_CAMERA_HORIZONTAL = 350; // yards
-  static SHADOW_CAMERA_TOP = 100; // yards from shooter
-  static SHADOW_CAMERA_NEAR = 100; // yards
 
   // Wind box dimensions
   static WIND_BOX_HEIGHT = 100; // yards - height for clouds/elevated sampling
@@ -906,7 +911,6 @@ class FClassSimulator
 
   // === CAMERA SETTINGS ===
   static CAMERA_FOV = 30;
-  static CAMERA_EYE_HEIGHT = 0.1;
 
   // Mirage strength presets → MirageEffect intensity multiplier (0 = off/skip pass)
   static MIRAGE_LEVEL_SCALE = {
@@ -1046,6 +1050,7 @@ class FClassSimulator
       depthTest: false,
       depthWrite: false
     });
+    finishPicture(material);
     this.mainViewQuad = new THREE.Mesh(geometry, material);
     this.mainViewQuad.position.set(0, 0, 0);
     this.mainViewQuad.frustumCulled = false;
@@ -1188,9 +1193,6 @@ class FClassSimulator
   // ===== FLAG SYSTEM =====
   createWindFlags()
   {
-    // Initialize flag system
-    this.flags.initialize();
-
     // Calculate flag positions and add them
     const leftBorder = -FClassSimulator.RANGE_LANE_WIDTH / 2;
     const rightBorder = FClassSimulator.RANGE_LANE_WIDTH / 2;
@@ -1205,8 +1207,7 @@ class FClassSimulator
     this.flags.addFlag(leftBorder, -this.distance); // Left side
     this.flags.addFlag(rightBorder, -this.distance); // Right side
 
-    // Finalize poles (create instanced mesh)
-    this.flags.finalizePoles();
+    this.flags.finalize();
   }
 
   // ===== SCENE SETUP =====
@@ -1214,9 +1215,9 @@ class FClassSimulator
   {
     // Camera: Standard Three.js coords (X=right, Y=up, Z=towards camera, -Z=downrange)
     const aspect = this.canvasWidth / this.canvasHeight;
-    // Standard depth buffer with extended far plane for clouds/scenery
-    // Near plane at 0.5 yards, far plane at 2500 yards to ensure clouds are visible
-    this.camera = new THREE.PerspectiveCamera(FClassSimulator.CAMERA_FOV, aspect, 0.5, 2500);
+    // The nearest ground in the picture is about 4 yards away, and the last hills 10000.
+    // Starting no closer leaves the depth buffer enough precision at the targets.
+    this.camera = new THREE.PerspectiveCamera(FClassSimulator.CAMERA_FOV, aspect, 2.5, 12000);
     // Camera positioned 1 yard behind shooter, at target center height
     const targetCenterHeight = this.targetCenterHeight;
     this.camera.position.set(0, targetCenterHeight, 1); // At shooter position (Z=1, slightly behind muzzle)
@@ -1405,6 +1406,14 @@ class FClassSimulator
       }
     }
 
+    // The match stands still while a shot is looked at
+    if (this.analysis.isOpen)
+    {
+      this.fpsPrevFrame = 0; // The time away does not count as a slow frame
+      this.analysis.render();
+      return;
+    }
+
     // Mark frame start for render stats
     if (this.renderStats)
     {
@@ -1430,8 +1439,8 @@ class FClassSimulator
     // Update and render flags
     this.flags.updateFlags(this.windGenerator);
 
-    // Update clouds
-    this.environment.updateClouds(ResourceManager.time.getDeltaTime(), this.windGenerator, ResourceManager.time.getElapsedTime());
+    // Clouds, grass and trees move with the same wind
+    this.environment.update(ResourceManager.time.getDeltaTime(), this.windGenerator, ResourceManager.time.getElapsedTime());
 
     // Update target frame animations
     if (this.targets)
@@ -1477,15 +1486,9 @@ class FClassSimulator
     this.updateSpottingScopeCamera();
     this.updateRifleScopeCamera();
 
-    // 3-pass rendering architecture. Refresh the shadow map once here; the
-    // first render() below regenerates it and the two scope passes reuse it
-    // (shadowMap.autoUpdate is off, see the renderer setup).
-    if (this.renderer.shadowMap.enabled)
-    {
-      this.renderer.shadowMap.needsUpdate = true;
-    }
-
+    // 3-pass rendering architecture
     // 1) Render main scene to texture
+    this.environment.prepareView('main', this.camera);
     this.renderer.setRenderTarget(this.mainSceneRenderTarget);
     this.renderer.clear();
     if (this.renderStats)
@@ -1530,6 +1533,11 @@ class FClassSimulator
       if (this.rifleScope) this.rifleScope.triggerRecoil();
     }
 
+    if (this.analysisWanted && !this.shotInAir)
+    {
+      this.openAnalysis(this.lastShot, 'Last shot');
+    }
+
     // Mark frame complete and log stats periodically
     if (this.renderStats)
     {
@@ -1564,31 +1572,17 @@ class FClassSimulator
 
     // ===== THREE.JS CORE =====
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x87ceeb); // Fallback color
 
     // Renderer setup
     this.canvasWidth = parseInt(this.canvas.dataset.lockedWidth) || this.canvas.clientWidth;
     this.canvasHeight = parseInt(this.canvas.dataset.lockedHeight) || this.canvas.clientHeight;
-    // logarithmicDepthBuffer is ON to keep depth precision across the very large
-    // view distance (near 0.5yd, far 2500yd). NOTE: any custom ShaderMaterial in
-    // the scene must include the <logdepthbuf_*> chunks or it will depth-fight
-    // against the rest of the scene (clouds in environment.js do this).
     this.renderer = new THREE.WebGLRenderer(
     {
       canvas: this.canvas,
-      antialias: this.graphicsConfig.antialiasing,
-      logarithmicDepthBuffer: true
+      antialias: this.graphicsConfig.msaaSamples > 0
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.NoToneMapping;
-    this.renderer.shadowMap.enabled = this.graphicsConfig.shadowsEnabled;
-    this.renderer.shadowMap.type = this.graphicsConfig.shadowType;
-    // Manual shadow updates: with autoUpdate on, the shadow map is regenerated
-    // on every renderer.render() call, i.e. three times per frame (main scene +
-    // both scopes) for one static sun. Instead we flag needsUpdate once per
-    // frame (see render()), so the map renders once and the scope passes reuse it.
-    this.renderer.shadowMap.autoUpdate = false;
-    this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.toneMapping = THREE.NoToneMapping; // finishPicture() in light.js does it
     this.renderer.setSize(this.canvasWidth, this.canvasHeight);
     this.renderer.setPixelRatio(Math.min(this.graphicsConfig.pixelRatio, window.devicePixelRatio));
     this.renderer.autoClear = false;
@@ -1597,14 +1591,17 @@ class FClassSimulator
     ResourceManager.updateTextureAnisotropy(this.renderer);
 
     // ===== RENDER TARGETS =====
-    // Main scene render target
+    // Main scene render target. Half float keeps the light linear and unclipped
+    // until the composition pass sets the exposure.
+    const mainScale = this.renderer.getPixelRatio();
     this.mainSceneRenderTarget = new THREE.WebGLRenderTarget(
-      this.canvasWidth,
-      this.canvasHeight,
+      Math.floor(this.canvasWidth * mainScale),
+      Math.floor(this.canvasHeight * mainScale),
       {
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
         format: THREE.RGBAFormat,
+        type: THREE.HalfFloatType,
         samples: this.graphicsConfig.msaaSamples
       }
     );
@@ -1627,15 +1624,26 @@ class FClassSimulator
     this.windGenerator = this.createWindGenerator(this.windPreset);
     this.windTimeOffset = 0; // bumped between matches to fast-forward the field
 
+    // ===== ENVIRONMENT =====
+    // First, because everything else stands in its light
+    this.environment = new EnvironmentRenderer(
+    {
+      scene: this.scene,
+      renderer: this.renderer,
+      rangeDistance: this.distance,
+      rangeWidth: FClassSimulator.RANGE_LANE_WIDTH,
+      eyeHeight: this.targetCenterHeight,
+      quality: this.graphicsConfig
+    });
+    this.environment.createEnvironment();
+
     // Wind markers: classic flags or more-visible wind socks (user-selectable)
     const MarkerRenderer = this.windMarker === 'flags' ? FlagRenderer : WindSockRenderer;
     this.flags = new MarkerRenderer(
     {
       scene: this.scene,
-      renderer: this.renderer,
-      shadowsEnabled: this.graphicsConfig.shadowsEnabled,
-      flagSegments: this.graphicsConfig.flagSegments
-      // Uses renderer defaults for all other parameters
+      uniforms: this.environment.uniforms,
+      quality: this.graphicsConfig
     });
     this.createWindFlags();
 
@@ -1649,26 +1657,7 @@ class FClassSimulator
       pitsDepth: FClassSimulator.PITS_DEPTH,
       pitsOffset: FClassSimulator.PITS_OFFSET,
       targetType: this.targetType,
-      shadowsEnabled: this.graphicsConfig.shadowsEnabled
-    });
-
-    // ===== ENVIRONMENT =====
-    this.environment = new EnvironmentRenderer(
-    {
-      scene: this.scene,
-      renderer: this.renderer,
-      rangeDistance: this.distance,
-      rangeWidth: FClassSimulator.RANGE_LANE_WIDTH,
-      rangeTotalWidth: FClassSimulator.RANGE_TOTAL_WIDTH,
-      groundExtension: FClassSimulator.GROUND_EXTENSION_BEYOND_TARGETS,
-      shadowsEnabled: this.graphicsConfig.shadowsEnabled,
-      shadowMapWidth: this.graphicsConfig.shadowMapSize.width,
-      shadowMapHeight: this.graphicsConfig.shadowMapSize.height,
-      shadowRadius: this.graphicsConfig.shadowRadius,
-      cloudCount: this.graphicsConfig.cloudCount,
-      treeCountSides: this.graphicsConfig.treeCountSides,
-      treeCountBehind: this.graphicsConfig.treeCountBehind,
-      mountainCount: this.graphicsConfig.mountainCount
+      uniforms: this.environment.uniforms
     });
 
     // ===== HUD =====
@@ -1681,9 +1670,6 @@ class FClassSimulator
 
     // ===== SCENE SETUP =====
     this.setupCamera();
-
-    // ===== ENVIRONMENT =====
-    this.environment.createEnvironment();
 
     // ===== COMPOSITION SETUP =====
     this.createMainViewQuad();
@@ -1724,7 +1710,8 @@ class FClassSimulator
         y: this.targetCenterHeight,
         z: -this.distance
       },
-      msaaSamples: this.graphicsConfig.msaaSamples,
+      quality: this.graphicsConfig,
+      environment: this.environment,
       renderStats: this.renderStats,
       mirageIntensity: this.mirageIntensity
     };
@@ -1780,6 +1767,23 @@ class FClassSimulator
       throw error;
     }
 
+    // ===== SHOT ANALYSIS =====
+    this.shotRecords = new Map(); // Id in a shot's diagnostics -> ShotRecord
+    this.lastShot = null;
+    this.shotInAir = null;
+    this.analysisWanted = false; // Asked for while the bullet was still flying
+    this.analysis = new ShotAnalysis(
+    {
+      canvas: this.canvas,
+      renderer: this.renderer,
+      scene: this.scene,
+      environment: this.environment,
+      samples: this.graphicsConfig.msaaSamples,
+      frameSize: this.frameSize,
+      onClose: () => this.endAnalysis()
+    });
+    this.updateAnalyzeButton();
+
     // Create and setup ballistic system
     try
     {
@@ -1789,7 +1793,6 @@ class FClassSimulator
         targets: this.targets,
         windGenerator: this.windGenerator,
         distance: this.distance,
-        shadowsEnabled: this.graphicsConfig.shadowsEnabled,
         showBulletTrace: this.showBulletTrace,
         onShotComplete: (shotData) => this.onShotComplete(shotData)
       });
@@ -1804,6 +1807,11 @@ class FClassSimulator
 
     // Initialize scorecard and set match parameters
     this.scorecard.initialize();
+    this.scorecard.onAnalyze = (diag, label) =>
+    {
+      this.scorecard.hide();
+      this.openAnalysis(this.shotRecords.get(diag.recordId), label);
+    };
     this.scorecard.setMatchParams(
     {
       distance: this.distance,
@@ -1950,6 +1958,11 @@ class FClassSimulator
   resume()
   {
     if (!this.isRunning || !this.isPaused) return;
+    if (this.analysis.isOpen)
+    {
+      this.resumeAfterAnalysis = false; // Done right here
+      this.analysis.close();
+    }
 
     this.isPaused = false;
     ResourceManager.time.resume();
@@ -1961,6 +1974,76 @@ class FClassSimulator
 
     if (this.remoteHost) this.remoteHost.pushPaused(false);
     console.log('[Game] Resumed');
+  }
+
+  // ===== SHOT ANALYSIS =====
+
+  /** Write down the shot that was just fired, with the wind and the flags as they are right now */
+  recordShot(aim)
+  {
+    const solver = this.ballistics.solver;
+    this.shotInAir = new ShotRecord(
+    {
+      distance: this.distance,
+      path: solver.samplePath(solver.getLastTrajectory()),
+      stillPath: solver.lastStillPath,
+      // Small-angle projection of the hold onto the target. The rifle is zeroed on its center.
+      aim: {
+        x: this.distance * Math.tan(aim.yaw),
+        y: this.distance * Math.tan(aim.pitch)
+      },
+      center: { x: this.targets.userTarget.xPos, y: this.targets.userTarget.baseHeight, z: -this.distance },
+      weight: this.weight,
+      length: this.length,
+      speedOfSound: solver.speedOfSound,
+      markers: this.flags.getPose()
+    }, this.windGenerator);
+    this.analysisWanted = false;
+    this.updateAnalyzeButton();
+  }
+
+  /** Open the last shot, right away or as soon as it has landed, or close what is open */
+  toggleAnalysis()
+  {
+    if (!this.isRunning) return;
+    if (this.analysis.isOpen) this.analysis.close();
+    else if (this.shotInAir) this.analysisWanted = !this.analysisWanted;
+    else if (this.lastShot) this.openAnalysis(this.lastShot, 'Last shot');
+    this.updateAnalyzeButton();
+  }
+
+  /** Stop the match and look at a shot, with the range as it was when it was fired */
+  openAnalysis(record, label)
+  {
+    this.analysisWanted = false;
+    if (!record || this.analysis.isOpen) return;
+    this.resumeAfterAnalysis = !this.isPaused;
+    this.pause();
+    for (const keys of [this.spottingScopeKeys, this.rifleScopeKeys])
+      for (const key in keys) keys[key] = false; // Their release goes to the analysis
+    this.targets.showRaised(true);
+    this.flags.draw(record.markers);
+    this.ballistics.showBullet(false);
+    this.analysis.open(record, label);
+    this.canvas.scrollIntoView({ block: 'nearest' });
+    this.updateAnalyzeButton();
+  }
+
+  /** Everything goes on from where it was. The next frame draws the flags as they are now. */
+  endAnalysis()
+  {
+    this.targets.showRaised(false);
+    this.ballistics.showBullet(true);
+    this.updateAnalyzeButton();
+    if (this.resumeAfterAnalysis) this.resume();
+  }
+
+  /** Hidden until there is a shot to look at */
+  updateAnalyzeButton()
+  {
+    const btn = document.getElementById('analyzeBtn');
+    btn.style.display = this.lastShot || this.shotInAir ? 'inline-block' : 'none';
+    btn.textContent = this.analysis.isOpen ? 'Back to Match' : this.analysisWanted ? 'Waiting for Impact' : 'Analyze Shot';
   }
 
   stop()
@@ -2662,6 +2745,7 @@ class FClassSimulator
         return;
       }
       this.driver.onShotFired(firedAt);
+      this.recordShot(aimOverride);
       // Flag so onShotComplete feeds this impact back to the AI for chasing.
       this.aiShotPending = true;
       this.ballistics.startBulletAnimation();
@@ -2690,6 +2774,7 @@ class FClassSimulator
       return;
     }
     this.driver.onShotFired(firedAt);
+    this.recordShot(aim);
 
     // Start bullet animation
     this.ballistics.startBulletAnimation();
@@ -2776,10 +2861,17 @@ class FClassSimulator
       shotData.isX = false;
     }
 
+    const record = this.shotInAir;
+    record.score = shotData.score;
+    record.isX = shotData.isX;
+    this.lastShot = record;
+    this.shotInAir = null;
+    this.updateAnalyzeButton();
+
     // Assemble per-shot diagnostics (aim + dial captured at trigger break, plus
     // the down-range trajectory/wind profile) and attach them so the driver
     // records them with the shot.
-    shotData.diag = this.buildShotDiagnostics();
+    shotData.diag = this.buildShotDiagnostics(record);
     shotData.diag.impact = { x: shotData.relativeX, y: shotData.relativeY };
     shotData.diag.score = shotData.score;
     shotData.diag.isX = shotData.isX;
@@ -2816,68 +2908,44 @@ class FClassSimulator
 
   /**
    * Assemble the per-shot diagnostics record for the scorecard's shot-detail
-   * view. Combines the aim/dial captured at trigger break with the down-range
-   * trajectory and wind profile sampled from this shot's flight.
+   * view: the aim/dial captured at trigger break, and the trajectory and wind
+   * profile of this shot's flight. It goes to a remote viewer too, so it is kept
+   * small. The full record stays here, under diag.recordId.
    *
    * Geometry note: the bullet is zeroed to the target center for hold == 0, so a
    * non-zero hold (yaw, pitch) projects to the no-wind "commanded" impact at the
    * target plane. Dialing the scope and re-centering the reticle is absorbed into
    * that hold, so aimPoint already reflects "point of aim + dial".
+   * @param {ShotRecord} record
    * @returns {Object} diagnostics record (see scorecard.js for consumers)
    */
-  buildShotDiagnostics()
+  buildShotDiagnostics(record)
   {
     const diag = this.pendingShotDiag || { aim: { yaw: 0, pitch: 0 }, dial: { h: 0, v: 0 } };
     this.pendingShotDiag = null;
 
+    diag.recordId = this.shotRecords.size;
+    this.shotRecords.set(diag.recordId, record);
     diag.distance = this.distance;
 
     // Commanded point of aim (incl. dial) at the target plane, in yards from
-    // center. Small-angle projection of the hold onto the target distance.
-    diag.aimPoint = {
-      x: this.distance * Math.tan(diag.aim.yaw),
-      y: this.distance * Math.tan(diag.aim.pitch)
-    };
+    // center, and what the rifle and the wind added to it.
+    const parts = record.getParts();
+    diag.aimPoint = parts.aim;
+    diag.rifleOffset = parts.rifle;
+    diag.windOffset = parts.wind;
 
-    // Walk the trajectory down range at fixed 25-yard intervals (plus the exact
-    // target distance), sampling bullet position and the wind it actually flew
-    // through at each station. The plot interpolates these with a smooth spline.
-    diag.trajectory = [];
-    diag.windProfile = [];
-    const btk = getBTK();
-    const traj = this.ballistics ? this.ballistics.getLastTrajectory() : null;
-    if (traj && btk)
+    // Every other point, which is 25 yards apart, and the target. The plot
+    // interpolates these with a smooth spline.
+    const stations = record.path.filter((p, i, path) => i % 2 === 0 || i === path.length - 1);
+    diag.trajectory = stations.map(p => ({ z: -p.z, x: p.x, y: p.y }));
+    diag.windProfile = stations.map(p => (
     {
-      const stepYd = 25;
-      const stations = Math.max(1, Math.ceil(this.distance / stepYd));
-      for (let i = 0; i <= stations; i++)
-      {
-        const distYd = Math.min(i * stepYd, this.distance);
-        const point = traj.atDistance(btk.Conversions.yardsToMeters(distYd));
-        if (!point) continue;
-
-        const state = point.getState();
-        const posBtk = state.getPosition();
-        const pos = btkToThreeJsPosition(posBtk); // yards
-        posBtk.delete();
-        state.delete();
-        point.delete();
-
-        diag.trajectory.push({ z: distYd, x: pos.x, y: pos.y });
-
-        if (this.windGenerator)
-        {
-          const w = sampleWindAtThreeJsPosition(this.windGenerator, pos.x, pos.y, -distYd); // mph
-          diag.windProfile.push({
-            z: distYd,
-            cross: w.x,                       // +right (mph)
-            head: w.z,                        // along range (mph)
-            speed: Math.hypot(w.x, w.z)
-          });
-        }
-      }
-    }
-
+      z: -p.z,
+      cross: p.wx, // +right (mph)
+      head: p.wz, // along range (mph)
+      speed: Math.hypot(p.wx, p.wz)
+    }));
     return diag;
   }
 
@@ -2921,7 +2989,8 @@ class FClassSimulator
   }
 
   /**
-   * Turn gate for pair fire (capture phase, before the scope/fire handlers).
+   * Turn gate for pair fire (capture phase, before the scope/fire handlers), and
+   * the keys of the shot analysis.
    * Keyups always pass so a held key can't get stuck when the turn flips.
    *
    * - vs a human over Remote Play: host is p1, viewer is p2; block whichever
@@ -2935,7 +3004,20 @@ class FClassSimulator
     this.inputGateHandler = (event) =>
     {
       if (event.type !== 'keydown') return;
+      if (this.analysis.isOpen)
+      {
+        // The range is out of reach until it closes, for a remote player too
+        const elsewhere = isEditableTarget(event) && !this.analysis.root.contains(event.target);
+        if (elsewhere || event.ctrlKey || event.altKey || event.metaKey) return;
+        if ((!event.btkRemote && this.analysis.onKey(event)) || GAME_KEY_CODES.has(event.code)) event.stopImmediatePropagation();
+        return;
+      }
       if (isEditableTarget(event)) return; // never swallow typing in a text field
+      if (event.code === 'KeyV' && !event.repeat && !event.btkRemote && !event.ctrlKey && !event.altKey && !event.metaKey)
+      {
+        this.toggleAnalysis();
+        return;
+      }
       if (this.mode !== 'pair' || (!this.remoteHost && !this.aiOpponent)) return;
       if (!GAME_KEY_CODES.has(event.code)) return; // leave browser shortcuts alone
 
@@ -3169,6 +3251,7 @@ class FClassSimulator
     }
 
     // Dispose all renderer modules
+    this.analysis?.dispose();
     if (this.flags)
     {
       this.flags.dispose();

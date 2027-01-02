@@ -1,568 +1,390 @@
-// flags.js - Wind flag rendering for FClass simulator
+// flags.js - Wind flags for the F-Class simulator: long tapered pennants, simulated as cloth.
+//
+// Each flag is a small grid of points joined by threads. Gravity and wind pull on every point,
+// and ripples run down the cloth, faster in stronger wind. The pull is aimed so that the flag
+// settles at the angle and heading of its WindReading, so what a shooter reads is set by the
+// wind alone and never by the flutter.
 
 import * as THREE from 'three';
 import ResourceManager from '../resources/manager.js';
-import
-{
-  sampleWindAtThreeJsPosition
-}
-from '../core/btk.js';
 import * as Range from '../core/range-constants.js';
-import { stepWindMarker } from '../core/wind-marker-response.js';
+import { ClothClock, MarkerRow, WindReading, clothMaterial, createClothMesh, gridIndex, gridNormals } from './cloth.js';
+
+const GRAVITY = 10.73; // yd/s²
+const DRAG = 3.2; // How quickly air slows the cloth, 1/s
+const CALM_DRAG = 9; // Extra when it hangs, so that it comes to rest in place of swinging
+const ITERATIONS = 3;
+const COLUMNS = 17; // Points along the flag. With fewer it is too stiff to hang straight in light wind
+const ROWS = 5;
+const MPS_PER_MPH = 0.44704;
+
+/** One flag's cloth. Positions are relative to the middle of its edge at the pole. */
+class Pennant
+{
+  constructor(columns, rows, size, poleRadius)
+  {
+    this.columns = columns;
+    this.rows = rows;
+    this.size = size;
+    this.poleRadius = poleRadius;
+    this.phase = Math.random() * 100;
+    this.offset = Math.random() * 6.28;
+    this.trim = 0; // Correction to the pull, radians
+
+    const count = columns * rows;
+    this.now = new Float32Array(count * 3);
+    this.before = new Float32Array(count * 3);
+    this.reach = new Float32Array(count); // Farthest a point can get from the pole
+    const flat = [];
+    for (let i = 0; i < columns; i++)
+    {
+      const t = i / (columns - 1);
+      const width = size.base + (size.tip - size.base) * t;
+      for (let j = 0; j < rows; j++)
+      {
+        const across = (0.5 - j / (rows - 1)) * width;
+        const along = t * size.length;
+        flat.push([along, across]);
+        const p = i * rows + j;
+        this.reach[p] = Math.hypot(along, across - (0.5 - j / (rows - 1)) * size.base) * 1.004;
+        this.now[p * 3] = along * 0.5;
+        this.now[p * 3 + 1] = across - along * 0.86;
+        this.now[p * 3 + 2] = Math.sin(t * 9 + j) * 0.02 * t;
+      }
+    }
+    this.before.set(this.now);
+
+    // Threads, from the pole outward so that pull travels down the flag in one pass
+    const threads = [];
+    const join = (i, j, k, l, stiffness) =>
+    {
+      if (k >= columns || l < 0 || l >= rows) return;
+      const a = i * rows + j,
+        b = k * rows + l;
+      threads.push([a, b, Math.hypot(flat[a][0] - flat[b][0], flat[a][1] - flat[b][1]), stiffness]);
+    };
+    for (let i = 0; i < columns; i++)
+    {
+      for (let j = 0; j < rows; j++)
+      {
+        if (i > 0) join(i, j, i, j + 1, 0.9);
+        join(i, j, i + 1, j, 1);
+        join(i, j, i + 1, j + 1, 0.35);
+        join(i, j, i + 1, j - 1, 0.35);
+        join(i, j, i + 2, j, 0.16); // Keeps it from folding sharply
+      }
+    }
+    this.threadCount = threads.length;
+    this.ends = new Uint16Array(threads.flatMap(thread => [thread[0] * 3, thread[1] * 3]));
+    this.lengths = new Float32Array(threads.map(thread => thread[2]));
+    this.stiffness = new Float32Array(threads.map(thread => thread[3]));
+  }
+
+  /** Angle the flag hangs at, from straight down, along a heading. Radians */
+  angleAlong(dirX, dirZ)
+  {
+    const { now, columns, rows } = this;
+    const tip = ((columns - 1) * rows + (rows >> 1)) * 3,
+      tie = (rows >> 1) * 3;
+    return Math.atan2((now[tip] - now[tie]) * dirX + (now[tip + 2] - now[tie + 2]) * dirZ, now[tie + 1] - now[tip + 1]);
+  }
+
+  /** Move the cloth one step toward a WindReading */
+  step(reading)
+  {
+    const h = ClothClock.STEP;
+    const { now, before, columns, rows, size } = this;
+    const dirX = Math.cos(reading.direction),
+      dirZ = -Math.sin(reading.direction);
+    const speed = reading.speed * MPS_PER_MPH;
+    const strength = reading.strength;
+    const lift = reading.angle * Math.PI / 180;
+    // The upright edge at the pole holds the flag a little high, so aim lower until it reads true
+    this.trim = THREE.MathUtils.clamp(this.trim + (lift - this.angleAlong(dirX, dirZ)) * 0.8 * h, -0.25, 0.25);
+    const angle = lift + this.trim;
+
+    // Wind and gravity together, pulling along the lift angle
+    const pull = GRAVITY * (1 + 1.6 * strength) * h * h;
+    const pullX = Math.sin(angle) * dirX * pull,
+      pullY = -Math.cos(angle) * pull,
+      pullZ = Math.sin(angle) * dirZ * pull;
+
+    // Ripples: pressure from side to side, traveling toward the tip
+    this.phase += 2 * Math.PI * (0.35 + 0.20 * speed) * h;
+    const ripple = strength * (6 + 3.4 * speed) * h * h;
+    const twist = strength * 6 * h * h;
+    const keep = Math.exp(-(DRAG + CALM_DRAG * Math.max(0, 1 - strength * 5)) * h);
+    for (let i = 1; i < columns; i++)
+    {
+      const t = i / (columns - 1);
+      const grow = 0.25 + 0.75 * t;
+      for (let j = 0; j < rows; j++)
+      {
+        const across = j / (rows - 1) - 0.5;
+        const push = ripple * grow * (Math.sin(this.phase - t * 7.5 + across * 1.6) + 0.45 * Math.sin(this.phase * 1.63 - t * 12.4 - across * 2.4 + this.offset)) +
+          twist * t * across * 2;
+        const p = (i * rows + j) * 3;
+        const x = now[p],
+          y = now[p + 1],
+          z = now[p + 2];
+        now[p] = x + (x - before[p]) * keep + pullX - dirZ * push;
+        now[p + 1] = y + (y - before[p + 1]) * keep + pullY + 0.25 * push * across;
+        now[p + 2] = z + (z - before[p + 2]) * keep + pullZ + dirX * push;
+        before[p] = x;
+        before[p + 1] = y;
+        before[p + 2] = z;
+      }
+    }
+
+    // The edge at the pole is tied on, facing downwind
+    for (let j = 0; j < rows; j++)
+    {
+      const p = j * 3;
+      before[p] = now[p];
+      before[p + 1] = now[p + 1];
+      before[p + 2] = now[p + 2];
+      now[p] = dirX * this.poleRadius * 1.2;
+      now[p + 1] = (0.5 - j / (rows - 1)) * size.base;
+      now[p + 2] = dirZ * this.poleRadius * 1.2;
+    }
+    for (let k = 0; k < ITERATIONS; k++) this.hold();
+    this.limit();
+  }
+
+  /** Pull every thread back toward its own length */
+  hold()
+  {
+    const { now, ends, lengths, stiffness } = this;
+    const tied = this.rows * 3;
+    for (let k = 0; k < this.threadCount; k++)
+    {
+      const a = ends[k * 2],
+        b = ends[k * 2 + 1];
+      const x = now[b] - now[a],
+        y = now[b + 1] - now[a + 1],
+        z = now[b + 2] - now[a + 2];
+      const length = Math.sqrt(x * x + y * y + z * z) + 1e-9;
+      const fix = (length - lengths[k]) / length * stiffness[k];
+      const shareA = a < tied ? 0 : b < tied ? 1 : 0.5,
+        shareB = b < tied ? 0 : a < tied ? 1 : 0.5;
+      now[a] += x * fix * shareA;
+      now[a + 1] += y * fix * shareA;
+      now[a + 2] += z * fix * shareA;
+      now[b] -= x * fix * shareB;
+      now[b + 1] -= y * fix * shareB;
+      now[b + 2] -= z * fix * shareB;
+    }
+  }
+
+  /** No point gets farther from the pole than the cloth allows, or inside the pole */
+  limit()
+  {
+    const { now, reach, rows } = this;
+    const clear = this.poleRadius * 1.15;
+    for (let k = rows; k < reach.length; k++)
+    {
+      const p = k * 3,
+        tie = (k % rows) * 3;
+      const x = now[p] - now[tie],
+        y = now[p + 1] - now[tie + 1],
+        z = now[p + 2] - now[tie + 2];
+      const far = Math.sqrt(x * x + y * y + z * z);
+      if (far > reach[k])
+      {
+        const scale = reach[k] / far;
+        now[p] = now[tie] + x * scale;
+        now[p + 1] = now[tie + 1] + y * scale;
+        now[p + 2] = now[tie + 2] + z * scale;
+      }
+      const out = Math.hypot(now[p], now[p + 2]);
+      if (out < clear)
+      {
+        const scale = clear / (out || 1);
+        now[p] = out ? now[p] * scale : clear;
+        now[p + 2] *= scale;
+      }
+    }
+  }
+}
+
+/** Catmull-Rom halfway between b and c */
+const halfway = (a, b, c, d) => (9 * (b + c) - a - d) / 16;
+
+/** Fill every other point of each line from the points around it */
+function smooth(values, start, lines, lineStep, points, pointStride, lineStride)
+{
+  const last = points - 1;
+  for (let line = 0; line < lines; line += lineStep)
+  {
+    const row = start + line * lineStride;
+    for (let i = 1; i < last; i += 2)
+    {
+      const a = row + Math.max(i - 3, 0) * pointStride,
+        b = row + (i - 1) * pointStride,
+        c = row + (i + 1) * pointStride,
+        d = row + Math.min(i + 3, last) * pointStride,
+        to = row + i * pointStride;
+      for (let k = 0; k < 3; k++) values[to + k] = halfway(values[a + k], values[b + k], values[c + k], values[d + k]);
+    }
+  }
+}
 
 export class FlagRenderer
 {
-  // Default flag configuration
-  static POLE_HEIGHT = Range.POLE_HEIGHT; // yards
-  static POLE_THICKNESS = Range.POLE_THICKNESS; // yards
-  static FLAG_BASE_WIDTH = 60 / 36; // 60 inches = 1.67 yards
-  static FLAG_TIP_WIDTH = 24 / 36; // 24 inches = 0.67 yards
-  static FLAG_LENGTH = 16 / 3; // 16 feet = 5.33 yards
-  static FLAG_THICKNESS = 0.05; // yards
-  static FLAG_SEGMENTS = 10; // Number of segments for flag geometry
-  static FLAG_MIN_ANGLE = 1; // degrees from vertical
-  static FLAG_MAX_ANGLE = 90; // degrees from vertical
-  // Concave response tuned for reading LIGHT winds (high-power "angle ÷ 4" lore):
-  //   frac = clamp(v_h / FLAT_SPEED, 0, 1) ^ EXP,  angle = MIN + (MAX-MIN) * frac
-  // EXP < 1 makes the curve steep at the bottom and flatten toward horizontal, so
-  // the lightest winds move the flag the most (the opposite of a v^2 toe). Reaches
-  // horizontal at FLAT_SPEED. See ssusa.org high-power wind-reading guide.
-  static FLAG_ANGLE_FLAT_SPEED = 20; // mph at which the flag reads horizontal
-  static FLAG_ANGLE_RESPONSE_EXP = 0.7; // <1 = concave (low-end sensitive)
-  static FLAG_ANGLE_INTERPOLATION_SPEED = 30; // degrees per second
-  static FLAG_DIRECTION_INTERPOLATION_SPEED = 1.0; // radians per second
-  static FLAG_FLAP_FREQUENCY_BASE = 0.5; // Hz at 10 mph
-  static FLAG_FLAP_FREQUENCY_SCALE = 0.25; // Additional Hz per mph
-  static FLAG_FLAP_AMPLITUDE = 0.3; // Max ripple amplitude in yards
-  static FLAG_WAVE_LENGTH = 1.5; // Wavelength along flag length
-  static FLAG_PHASE_DRIFT_RANGE = Math.PI * 2; // Random phase offset range
-  // Furl: the cloth rolls about its own length axis so it presents a 3D form
-  // instead of a flat ribbon (helps read the head/tail wind component). Radians
-  // of roll accumulated from root to tip; scaled by wind strength in the shader.
-  static FLAG_FURL_BASE = 0.75; // steady roll toward the tip (~43°) - gives 3D belly
-  static FLAG_FURL_WAVE = 0.55; // travelling furl flutter layered on top
+  static FLAG_BASE_WIDTH = 60 / 36; // 60 inches
+  static FLAG_TIP_WIDTH = 24 / 36; // 24 inches
+  static FLAG_LENGTH = 16 / 3; // 16 feet
+  static FLAG_MIN_ANGLE = 1; // degrees from vertical in still air
 
+  /**
+   * @param {Object} config
+   * @param {THREE.Scene} config.scene
+   * @param {Object} config.uniforms - From EnvironmentRenderer, for light and shadow
+   * @param {Object} config.quality - A preset from graphics-presets.js
+   */
   constructor(config)
   {
-    // Required config
     this.scene = config.scene;
-    this.renderer = config.renderer;
-    this.shadowsEnabled = config.shadowsEnabled ?? true;
-
-    // Flag configuration with defaults from static constants
-    this.cfg = {
-      poleHeight: config.poleHeight ?? FlagRenderer.POLE_HEIGHT,
-      poleThickness: config.poleThickness ?? FlagRenderer.POLE_THICKNESS,
-      flagBaseWidth: config.flagBaseWidth ?? FlagRenderer.FLAG_BASE_WIDTH,
-      flagTipWidth: config.flagTipWidth ?? FlagRenderer.FLAG_TIP_WIDTH,
-      flagLength: config.flagLength ?? FlagRenderer.FLAG_LENGTH,
-      flagThickness: config.flagThickness ?? FlagRenderer.FLAG_THICKNESS,
-      flagSegments: config.flagSegments ?? FlagRenderer.FLAG_SEGMENTS,
-      flagMinAngle: config.flagMinAngle ?? FlagRenderer.FLAG_MIN_ANGLE,
-      flagMaxAngle: config.flagMaxAngle ?? FlagRenderer.FLAG_MAX_ANGLE,
-      flagAngleFlatSpeed: config.flagAngleFlatSpeed ?? FlagRenderer.FLAG_ANGLE_FLAT_SPEED,
-      flagAngleResponseExp: config.flagAngleResponseExp ?? FlagRenderer.FLAG_ANGLE_RESPONSE_EXP,
-      flagAngleInterpolationSpeed: config.flagAngleInterpolationSpeed ?? FlagRenderer.FLAG_ANGLE_INTERPOLATION_SPEED,
-      flagDirectionInterpolationSpeed: config.flagDirectionInterpolationSpeed ?? FlagRenderer.FLAG_DIRECTION_INTERPOLATION_SPEED,
-      flagFlapFrequencyBase: config.flagFlapFrequencyBase ?? FlagRenderer.FLAG_FLAP_FREQUENCY_BASE,
-      flagFlapFrequencyScale: config.flagFlapFrequencyScale ?? FlagRenderer.FLAG_FLAP_FREQUENCY_SCALE,
-      flagFlapAmplitude: config.flagFlapAmplitude ?? FlagRenderer.FLAG_FLAP_AMPLITUDE,
-      flagWaveLength: config.flagWaveLength ?? FlagRenderer.FLAG_WAVE_LENGTH,
-      flagPhaseDriftRange: config.flagPhaseDriftRange ?? FlagRenderer.FLAG_PHASE_DRIFT_RANGE,
-      flagFurlBase: config.flagFurlBase ?? FlagRenderer.FLAG_FURL_BASE,
-      flagFurlWave: config.flagFurlWave ?? FlagRenderer.FLAG_FURL_WAVE
+    this.uniforms = config.uniforms;
+    this.quality = config.quality;
+    this.size = {
+      length: FlagRenderer.FLAG_LENGTH,
+      base: FlagRenderer.FLAG_BASE_WIDTH,
+      tip: FlagRenderer.FLAG_TIP_WIDTH
     };
+    this.bases = []; // [x, z] of each pole
+    this.flags = []; // {position, reading, cloth}
+    this.clock = new ClothClock();
+    this.row = null;
+  }
 
-    this.flagMeshes = [];
-    this.poleInstancedMesh = null;
-    this.polePositions = []; // Store pole positions for instanced mesh
+  addFlag(x, z)
+  {
+    const position = new THREE.Vector3(x, Range.POLE_HEIGHT - this.size.base / 2, z);
+    this.bases.push([x, z]);
+    this.flags.push(
+    {
+      position,
+      reading: new WindReading(position, FlagRenderer.FLAG_MIN_ANGLE),
+      cloth: new Pennant(COLUMNS, ROWS, this.size, Range.POLE_THICKNESS / 2)
+    });
+  }
 
-    // Shared resources (created once, reused for all flags)
-    this.sharedMaterials = null;
-    this.poleGeometry = null;
+  /** Build the meshes, once every flag has been added */
+  finalize()
+  {
+    const { columns, rows } = this.flags[0].cloth;
+    this.fine = this.quality.fineCloth; // Drawn with twice the points, on a smooth surface
+    this.columns = this.fine ? columns * 2 - 1 : columns;
+    this.rows = this.fine ? rows * 2 - 1 : rows;
+    const uvs = [],
+      index = [];
+    this.flags.forEach((flag, n) =>
+    {
+      gridIndex(index, n * this.columns * this.rows, this.columns, this.rows);
+      for (let i = 0; i < this.columns; i++)
+        for (let j = 0; j < this.rows; j++) uvs.push(i / (this.columns - 1), 1 - j / (this.rows - 1));
+    });
+    this.mesh = createClothMesh(uvs, index, clothMaterial(FlagRenderer.createTexture(), this.uniforms, 1));
+    this.row = new MarkerRow(this.scene, this.mesh, this.bases, this.uniforms);
+
+    // Let them settle, so nothing drops into place on the first frame
+    for (const flag of this.flags)
+      for (let i = 0; i < 90; i++) flag.cloth.step(flag.reading);
+    this.draw();
+  }
+
+  /** Yellow over red, with hems and the canvas band at the pole */
+  static createTexture()
+  {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffdc00';
+    ctx.fillRect(0, 0, 512, 64);
+    ctx.fillStyle = '#e80c0c';
+    ctx.fillRect(0, 64, 512, 64);
+    // Doubled cloth at the edges looks darker
+    ctx.fillStyle = 'rgba(40, 10, 0, 0.16)';
+    ctx.fillRect(0, 0, 512, 4);
+    ctx.fillRect(0, 124, 512, 4);
+    ctx.fillRect(0, 63, 512, 2);
+    ctx.fillRect(506, 0, 6, 128);
+    ctx.fillStyle = '#e4dfd2';
+    ctx.fillRect(0, 0, 8, 128);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    return texture;
+  }
+
+  /** Move every flag with the wind where it flies */
+  updateFlags(windGenerator)
+  {
+    const deltaTime = ResourceManager.time.getDeltaTime();
+    this.clock.advance(deltaTime);
+    for (const { reading, cloth } of this.flags)
+    {
+      reading.update(windGenerator, deltaTime);
+      for (let k = 0; k < this.clock.steps; k++) cloth.step(reading);
+    }
+    this.draw();
+  }
+
+  /** How every flag stands right now, for draw() */
+  getPose()
+  {
+    const size = COLUMNS * ROWS * 3;
+    const pose = new Float32Array(this.flags.length * size);
+    this.flags.forEach(({ cloth }, n) => pose.set(cloth.now, n * size));
+    return pose;
+  }
+
+  /**
+   * Write the surfaces into the mesh, part way between the last two steps
+   * @param {Float32Array} [pose] - Draw the flags as they stood at getPose() in place of now
+   */
+  draw(pose = null)
+  {
+    const { position: positions, normal: normals } = this.mesh.geometry.attributes;
+    const { columns, rows } = this;
+    const between = this.clock.between;
+    const stride = this.fine ? 2 : 1;
+    this.flags.forEach(({ position, cloth }, n) =>
+    {
+      const first = n * columns * rows;
+      const origin = [position.x, position.y, position.z];
+      const size = cloth.now.length;
+      const now = pose ? pose.subarray(n * size, (n + 1) * size) : cloth.now,
+        before = pose ? now : cloth.before;
+      for (let i = 0; i < cloth.columns; i++)
+      {
+        for (let j = 0; j < cloth.rows; j++)
+        {
+          const from = (i * cloth.rows + j) * 3,
+            to = (first + i * stride * rows + j * stride) * 3;
+          for (let k = 0; k < 3; k++)
+            positions.array[to + k] = origin[k] + before[from + k] + (now[from + k] - before[from + k]) * between;
+        }
+      }
+      if (this.fine)
+      {
+        // Points in between on a smooth curve: first across each column, then along each row
+        smooth(positions.array, first * 3, columns, 2, rows, 3, rows * 3);
+        smooth(positions.array, first * 3, rows, 1, columns, rows * 3, 3);
+      }
+      gridNormals(positions.array, normals.array, first, columns, rows, false);
+    });
+    positions.needsUpdate = true;
+    normals.needsUpdate = true;
   }
 
   dispose()
   {
-    // Remove instanced pole mesh
-    if (this.poleInstancedMesh)
-    {
-      this.scene.remove(this.poleInstancedMesh);
-      this.poleInstancedMesh.geometry.dispose();
-      this.poleInstancedMesh.material.dispose();
-      this.poleInstancedMesh = null;
-    }
-
-    // Remove all flag cloth meshes from scene and dispose per-flag materials
-    for (const flag of this.flagMeshes)
-    {
-      this.scene.remove(flag.flagMesh);
-      flag.flagGeometry.dispose();
-      // Dispose per-flag material (cloned from base)
-      if (flag.flagMaterial)
-      {
-        flag.flagMaterial.dispose();
-      }
-    }
-
-    // Dispose shared pole geometry
-    if (this.poleGeometry)
-    {
-      this.poleGeometry.dispose();
-    }
-
-    // Dispose shared materials and their textures
-    if (this.sharedMaterials)
-    {
-      if (this.sharedMaterials.pole)
-      {
-        this.sharedMaterials.pole.dispose();
-      }
-      // Dispose base flag material and its textures
-      if (this.sharedMaterials.flagBase)
-      {
-        if (this.sharedMaterials.flagBase.map) this.sharedMaterials.flagBase.map.dispose();
-        if (this.sharedMaterials.flagBase.normalMap) this.sharedMaterials.flagBase.normalMap.dispose();
-        if (this.sharedMaterials.flagBase.roughnessMap) this.sharedMaterials.flagBase.roughnessMap.dispose();
-        this.sharedMaterials.flagBase.dispose();
-      }
-    }
-
-    this.flagMeshes = [];
-    this.poleGeometry = null;
-    this.sharedMaterials = null;
-  }
-
-  createSharedMaterials()
-  {
-    // Create flag texture
-    const flagTexture = this.createFlagTexture();
-
-    // Get cloth textures from ResourceManager
-    const clothColor = ResourceManager.textures.getTexture('cloth_color');
-    const clothNormal = ResourceManager.textures.getTexture('cloth_normal');
-    const clothRoughness = ResourceManager.textures.getTexture('cloth_roughness');
-
-    // Clone textures for independent repeat settings
-    const clothColorClone = clothColor.clone();
-    const clothNormalClone = clothNormal.clone();
-    const clothRoughnessClone = clothRoughness.clone();
-
-    [clothColorClone, clothNormalClone, clothRoughnessClone].forEach(texture =>
-    {
-      texture.wrapS = THREE.RepeatWrapping;
-      texture.wrapT = THREE.RepeatWrapping;
-      texture.repeat.set(0.5, 0.5);
-      texture.needsUpdate = true;
-    });
-
-    // Create shared materials
-    this.sharedMaterials = {
-      pole: new THREE.MeshStandardMaterial(
-      {
-        color: 0xc0c0c0,
-        metalness: 0.8,
-        roughness: 0.2,
-        envMapIntensity: 1.0
-      }),
-      // Base flag material - will be cloned per flag for individual uniforms
-      flagBase: new THREE.MeshStandardMaterial(
-      {
-        map: flagTexture,
-        normalMap: clothNormalClone,
-        roughnessMap: clothRoughnessClone,
-        color: 0xffffff,
-        roughness: 0.8,
-        metalness: 0.0,
-        side: THREE.DoubleSide
-      })
-    };
-  }
-
-  /**
-   * Create a shader-injected flag material with per-flag uniforms
-   * Uses GPU vertex shader for deformation instead of CPU
-   */
-  createFlagMaterial()
-  {
-    // Clone base material for independent uniforms
-    const material = this.sharedMaterials.flagBase.clone();
-
-    // Store uniforms for this flag
-    const uniforms = {
-      uAngle: { value: this.cfg.flagMinAngle }, // Current pitch angle in degrees
-      uDirection: { value: 0 }, // Current wind direction in radians
-      uWavePhase: { value: 0 }, // Accumulated wave phase
-      uFlagLength: { value: this.cfg.flagLength },
-      uFlapAmplitude: { value: this.cfg.flagFlapAmplitude },
-      uWaveLength: { value: this.cfg.flagWaveLength },
-      uFurlBase: { value: this.cfg.flagFurlBase },
-      uFurlWave: { value: this.cfg.flagFurlWave }
-    };
-
-    material.onBeforeCompile = (shader) =>
-    {
-      // Add uniforms
-      shader.uniforms.uAngle = uniforms.uAngle;
-      shader.uniforms.uDirection = uniforms.uDirection;
-      shader.uniforms.uWavePhase = uniforms.uWavePhase;
-      shader.uniforms.uFlagLength = uniforms.uFlagLength;
-      shader.uniforms.uFlapAmplitude = uniforms.uFlapAmplitude;
-      shader.uniforms.uWaveLength = uniforms.uWaveLength;
-      shader.uniforms.uFurlBase = uniforms.uFurlBase;
-      shader.uniforms.uFurlWave = uniforms.uFurlWave;
-
-      // Vertex shader: add attribute and uniforms
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <common>',
-        `
-        #include <common>
-
-        attribute float segmentT;
-
-        uniform float uAngle;      // Pitch angle in degrees (pre-smoothed)
-        uniform float uDirection;  // Wind direction in radians (pre-smoothed)
-        uniform float uWavePhase;  // Accumulated wave phase
-        uniform float uFlagLength;
-        uniform float uFlapAmplitude;
-        uniform float uWaveLength;
-        uniform float uFurlBase;   // steady roll root->tip (radians)
-        uniform float uFurlWave;   // travelling furl flutter (radians)
-
-        // Helper function to compute deformed position
-        vec3 computeDeformedPosition(float localX, float localY, float localZ, float t) {
-          // Convert angle to radians
-          float angleRad = uAngle * 0.01745329;
-
-          float cosDir = cos(uDirection);
-          float sinDir = sin(uDirection);
-          float cosPitch = cos(angleRad);
-          float sinPitch = sin(angleRad);
-
-          // Wave/flapping animation
-          float waveArg = uWavePhase + t * uWaveLength * 6.28318;
-          float waveOffset = sin(waveArg) * uFlapAmplitude * t;
-
-          // Centerline: pitched up into the wind and drooping (extends from the
-          // pole along uDirection). This is the flag's local length axis in world.
-          vec3 center = vec3(localX * sinPitch * cosDir,
-                             -localX * cosPitch,
-                             -localX * sinPitch * sinDir);
-
-          // Cross-section frame: width is vertical (W), the out-of-plane / wave
-          // direction is horizontal and perpendicular to the wind (N).
-          vec3 W = vec3(0.0, 1.0, 0.0);
-          vec3 N = vec3(sinDir, 0.0, cosDir);
-
-          // Furl: roll the cross-section about the length axis, accumulating from
-          // root to tip with a travelling flutter. Scaled by wind strength so the
-          // flag hangs flat/limp when calm and furls into a 3D form when blowing.
-          float windFactor = clamp(uAngle / 60.0, 0.0, 1.0);
-          float furl = (uFurlBase * t + uFurlWave * sin(waveArg) * t) * windFactor;
-          float cf = cos(furl);
-          float sf = sin(furl);
-
-          // Roll (localY, localZ) about the length axis, then place on the frame
-          float widthCoord = localY * cf - localZ * sf;
-          float outOfPlane = localY * sf + localZ * cf + waveOffset;
-
-          vec3 pos = center + W * widthCoord + N * outOfPlane;
-          return pos;
-        }
-        `
-      );
-
-      // Vertex shader: deform in local space
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `
-        #include <begin_vertex>
-
-        float localX = position.x;
-        float localY = position.y;
-        float localZ = position.z;
-        float t = segmentT;
-
-        transformed = computeDeformedPosition(localX, localY, localZ, t);
-        `
-      );
-
-      // Normal calculation: compute from deformed geometry
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <beginnormal_vertex>',
-        `
-        // Compute deformed normal
-        float nLocalX = position.x;
-        float nLocalY = position.y;
-        float nLocalZ = position.z;
-        float nT = segmentT;
-
-        // Compute position at current point
-        vec3 p = computeDeformedPosition(nLocalX, nLocalY, nLocalZ, nT);
-
-        // Compute tangent along flag length
-        float dx = uFlagLength * 0.001;
-        float tNext = clamp(nT + 0.001, 0.0, 1.0);
-        vec3 pt = computeDeformedPosition(nLocalX + dx, nLocalY, nLocalZ, tNext);
-        vec3 tangent = normalize(pt - p);
-
-        // Compute bitangent along flag width
-        float dy = 0.001;
-        vec3 py = computeDeformedPosition(nLocalX, nLocalY + dy, nLocalZ, nT);
-        vec3 bitangent = normalize(py - p);
-
-        // Normal = tangent × bitangent
-        vec3 objectNormal = normalize(cross(tangent, bitangent));
-
-        // Flip for back face (negative Z in local space)
-        if (position.z < 0.0) {
-          objectNormal = -objectNormal;
-        }
-        `
-      );
-    };
-
-    // Return material and uniforms reference
-    return { material, uniforms };
-  }
-
-  initialize()
-  {
-    // Create shared resources once
-    this.poleGeometry = new THREE.BoxGeometry(
-      this.cfg.poleThickness,
-      this.cfg.poleHeight,
-      this.cfg.poleThickness
-    );
-    this.createSharedMaterials();
-  }
-
-  addFlag(xPosition, zPosition)
-  {
-    // Add a single flag at the specified position
-    this.createFlagAtPosition(xPosition, zPosition);
-  }
-
-  createFlagTexture()
-  {
-    // Create a canvas for red/yellow flag
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d');
-
-    // Top half red
-    ctx.fillStyle = '#ff0000';
-    ctx.fillRect(0, 0, 256, 128);
-
-    // Bottom half yellow
-    ctx.fillStyle = '#ffff00';
-    ctx.fillRect(0, 128, 256, 128);
-
-    const texture = new THREE.CanvasTexture(canvas);
-    return texture;
-  }
-
-  createFlagGeometry()
-  {
-    // Create static flag geometry in local space with segmentT attribute
-    // GPU shader handles all deformation - geometry never changes after creation
-    // Local space: X = along flag length, Y = width (top/bottom), Z = thickness (front/back)
-    const geometry = new THREE.BufferGeometry();
-    const numSegments = this.cfg.flagSegments;
-    const halfThickness = this.cfg.flagThickness / 2;
-
-    const positions = [];
-    const uvs = [];
-    const segmentTs = [];
-    const indices = [];
-
-    // Generate vertices for each segment
-    for (let i = 0; i < numSegments; i++)
-    {
-      const t = i / (numSegments - 1); // 0 to 1
-      const halfWidth = this.cfg.flagBaseWidth / 2 + (this.cfg.flagTipWidth / 2 - this.cfg.flagBaseWidth / 2) * t;
-      const x = this.cfg.flagLength * t;
-
-      // Front face vertices (Z = +halfThickness)
-      // Top front
-      positions.push(x, halfWidth, halfThickness);
-      uvs.push(t, 0);
-      segmentTs.push(t);
-
-      // Bottom front
-      positions.push(x, -halfWidth, halfThickness);
-      uvs.push(t, 1);
-      segmentTs.push(t);
-
-      // Back face vertices (Z = -halfThickness)
-      // Top back
-      positions.push(x, halfWidth, -halfThickness);
-      uvs.push(t, 0);
-      segmentTs.push(t);
-
-      // Bottom back
-      positions.push(x, -halfWidth, -halfThickness);
-      uvs.push(t, 1);
-      segmentTs.push(t);
-    }
-
-    // Create indices for front and back faces
-    for (let i = 0; i < numSegments - 1; i++)
-    {
-      const idx = i * 4;
-
-      // Front face triangles
-      indices.push(idx, idx + 1, idx + 4);
-      indices.push(idx + 1, idx + 5, idx + 4);
-
-      // Back face triangles (reverse winding)
-      indices.push(idx + 2, idx + 6, idx + 3);
-      indices.push(idx + 3, idx + 6, idx + 7);
-    }
-
-    // Add side faces to connect front and back
-    for (let i = 0; i < numSegments - 1; i++)
-    {
-      const idx = i * 4;
-
-      // Top edge side face
-      indices.push(idx, idx + 4, idx + 2);
-      indices.push(idx + 2, idx + 4, idx + 6);
-
-      // Bottom edge side face
-      indices.push(idx + 1, idx + 3, idx + 5);
-      indices.push(idx + 3, idx + 7, idx + 5);
-    }
-
-    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
-    geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
-    geometry.setAttribute('segmentT', new THREE.BufferAttribute(new Float32Array(segmentTs), 1));
-    geometry.setIndex(indices);
-
-    return geometry;
-  }
-
-  createFlagAtPosition(xPosition, zPosition)
-  {
-    // Store pole position for later instancing
-    this.polePositions.push(
-    {
-      x: xPosition,
-      y: this.cfg.poleHeight / 2,
-      z: zPosition
-    });
-
-    // Create flag geometry (static - shader handles deformation)
-    const flagGeometry = this.createFlagGeometry();
-
-    // Create shader-injected material with per-flag uniforms
-    const { material, uniforms } = this.createFlagMaterial();
-
-    const flagMesh = new THREE.Mesh(flagGeometry, material);
-    flagMesh.castShadow = this.shadowsEnabled;
-    flagMesh.receiveShadow = this.shadowsEnabled;
-
-    const flagY = this.cfg.poleHeight - this.cfg.flagBaseWidth / 2;
-    flagMesh.position.set(xPosition, flagY, zPosition);
-    this.scene.add(flagMesh);
-
-    // Store flag data with uniforms reference for GPU updates
-    this.flagMeshes.push(
-    {
-      flagGeometry: flagGeometry,
-      flagMaterial: material,
-      flagMesh: flagMesh,
-      uniforms: uniforms, // Reference to shader uniforms for GPU updates
-      position:
-      {
-        x: xPosition,
-        y: flagY,
-        z: zPosition
-      },
-      currentAngle: this.cfg.flagMinAngle,
-      currentDirection: 0,
-      flapPhase: Math.random() * this.cfg.flagPhaseDriftRange
-    });
-  }
-
-  /**
-   * Create instanced mesh for all poles after all flags have been added
-   * Call this after all addFlag() calls are complete
-   */
-  finalizePoles()
-  {
-    if (this.polePositions.length === 0) return;
-
-    // Create instanced mesh for all poles
-    this.poleInstancedMesh = new THREE.InstancedMesh(
-      this.poleGeometry,
-      this.sharedMaterials.pole,
-      this.polePositions.length
-    );
-    this.poleInstancedMesh.castShadow = this.shadowsEnabled;
-    this.poleInstancedMesh.receiveShadow = this.shadowsEnabled;
-
-    // Set instance matrices for all poles
-    const matrix = new THREE.Matrix4();
-    for (let i = 0; i < this.polePositions.length; i++)
-    {
-      const pos = this.polePositions[i];
-      matrix.compose(
-        new THREE.Vector3(pos.x, pos.y, pos.z),
-        new THREE.Quaternion(),
-        new THREE.Vector3(1, 1, 1)
-      );
-      this.poleInstancedMesh.setMatrixAt(i, matrix);
-    }
-
-    this.poleInstancedMesh.instanceMatrix.needsUpdate = true;
-    this.scene.add(this.poleInstancedMesh);
-  }
-
-  updateFlags(windGenerator)
-  {
-    // Get time from ResourceManager
-    const deltaTime = ResourceManager.time.getDeltaTime();
-
-    // Update each flag's uniforms based on wind (GPU handles deformation)
-    for (let i = 0; i < this.flagMeshes.length; i++)
-    {
-      const flag = this.flagMeshes[i];
-      const pos = flag.position;
-
-      // Get wind at flag position
-      const wind = sampleWindAtThreeJsPosition(windGenerator, pos.x, pos.y, pos.z);
-
-      // Drive the lift angle + heading from the sampled wind (shared with socks)
-      const { angle, direction, windHoriz_mph } = stepWindMarker(
-      {
-        windX_mph: wind.x, // cross
-        windZ_mph: wind.z, // head/tail
-        currentAngle: flag.currentAngle,
-        currentDirection: flag.currentDirection,
-        deltaTime,
-        minAngle: this.cfg.flagMinAngle,
-        maxAngle: this.cfg.flagMaxAngle,
-        flatSpeed: this.cfg.flagAngleFlatSpeed,
-        responseExp: this.cfg.flagAngleResponseExp,
-        angleSpeed: this.cfg.flagAngleInterpolationSpeed,
-        directionSpeed: this.cfg.flagDirectionInterpolationSpeed
-      });
-      flag.currentAngle = angle;
-      flag.currentDirection = direction;
-
-      // Update flap phase based on horizontal wind speed
-      const flapFrequency = this.cfg.flagFlapFrequencyBase + windHoriz_mph * this.cfg.flagFlapFrequencyScale;
-      flag.flapPhase += flapFrequency * 2 * Math.PI * deltaTime;
-
-      // Wrap phase to avoid floating point issues
-      flag.flapPhase = flag.flapPhase % (2 * Math.PI);
-
-      // Update shader uniforms (GPU handles all deformation)
-      flag.uniforms.uAngle.value = flag.currentAngle;
-      flag.uniforms.uDirection.value = flag.currentDirection;
-      flag.uniforms.uWavePhase.value = flag.flapPhase;
-    }
+    this.row?.dispose();
+    this.row = null;
+    this.flags = [];
+    this.bases = [];
   }
 }

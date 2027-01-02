@@ -17,7 +17,7 @@
  * Usage:
  * - Audio: ResourceManager.audio.playSound('shot1')
  * - Time: ResourceManager.time.getElapsedTime()
- * - Textures: ResourceManager.textures.getTexture('grass_color')
+ * - Textures: ResourceManager.textures.getTexture('range_grass_color')
  */
 
 import

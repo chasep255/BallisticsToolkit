@@ -18,3 +18,9 @@ export const TARGET_GAP_ABOVE_PITS = 0.2; // gap between target bottom and pit t
 // (smaller-paper) targets get proportionally smaller frames rather than a fixed
 // oversized one. 1.5 => the frame is 50% larger than the paper it carries.
 export const FRAME_TO_FACE_RATIO = 1.5;
+
+
+// Target pits: the concrete wall the targets rise behind
+export const PITS_HEIGHT = 3; // yards
+export const PITS_DEPTH = 1;
+export const PITS_OFFSET = 5; // from the wall to the targets

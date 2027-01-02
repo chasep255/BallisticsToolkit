@@ -60,14 +60,13 @@ export class MirageEffect
 
   // ---- Height / line-of-sight elevation falloff ----
   // Mirage is densest near the ground and thins with height, so it should cover
-  // the whole target frame and then taper off in the gap above it, fading out
-  // around the number board that floats over the frame. Each pixel's view
+  // the whole target frame and then taper off above it, fading out about one
+  // frame height higher. Each pixel's view
   // elevation (deg, relative to the level aim line) drives an exponential
   // falloff: full at/below ELEV_FULL_DEG, then a gradual, edge-free taper with
   // e-folding width ELEV_FALLOFF_DEG. Reference geometry at 1000yd (aim at frame
-  // center): frame top ≈ 0.086 deg up, number-board top ≈ 0.21 deg up, so FULL
-  // ≈ frame top keeps the whole frame boiling, and FALLOFF carries the fade up
-  // to the number. Closer targets subtend more, so the boil rides a bit lower on
+  // center): frame top ≈ 0.086 deg up, so FULL ≈ frame top keeps the whole frame
+  // boiling, and FALLOFF carries the fade up to the backstop's crest. Closer targets subtend more, so the boil rides a bit lower on
   // them. Raise FULL to push the full zone up; raise FALLOFF for a softer/taller
   // tail (0.0167 deg = 1 MOA).
   static ELEV_FULL_DEG            = 0.08;

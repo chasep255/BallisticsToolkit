@@ -9,90 +9,82 @@ const LOG_PREFIX = '[TextureManager]';
 
 // Texture manifest - all textures to load
 const TEXTURE_MANIFEST = {
-  // Grass textures
-  grass_color:
+  // Ground
+  range_grass_color:
   {
-    path: '../textures/grass/Grass004_1K-JPG_Color.jpg',
+    path: '../textures/range/grass_color.webp',
+    colorSpace: THREE.SRGBColorSpace,
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping
   },
-  grass_normal:
+  range_grass_normal:
   {
-    path: '../textures/grass/Grass004_1K-JPG_NormalGL.jpg',
+    path: '../textures/range/grass_normal.webp',
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping
   },
-  grass_roughness:
+  range_dirt_color:
   {
-    path: '../textures/grass/Grass004_1K-JPG_Roughness.jpg',
+    path: '../textures/range/dirt_color.webp',
+    colorSpace: THREE.SRGBColorSpace,
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping
   },
-
-  // Dirt textures
-  dirt_color:
+  range_dirt_normal:
   {
-    path: '../textures/dirt/Ground082S_1K-JPG_Color.jpg',
+    path: '../textures/range/dirt_normal.webp',
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping
   },
-  dirt_normal:
+  range_noise:
   {
-    path: '../textures/dirt/Ground082S_1K-JPG_NormalGL.jpg',
-    wrapS: THREE.RepeatWrapping,
-    wrapT: THREE.RepeatWrapping
-  },
-  dirt_roughness:
-  {
-    path: '../textures/dirt/Ground082S_1K-JPG_Roughness.jpg',
+    path: '../textures/range/noise.webp',
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping
   },
 
-  // Bark textures
+  // Plants
+  range_tuft:
+  {
+    path: '../textures/range/tuft.webp',
+    colorSpace: THREE.SRGBColorSpace,
+    wrapS: THREE.ClampToEdgeWrapping,
+    wrapT: THREE.ClampToEdgeWrapping
+  },
+  range_sage:
+  {
+    path: '../textures/range/sage.webp',
+    colorSpace: THREE.SRGBColorSpace,
+    wrapS: THREE.ClampToEdgeWrapping,
+    wrapT: THREE.ClampToEdgeWrapping
+  },
+  range_pine:
+  {
+    path: '../textures/range/pine.webp',
+    colorSpace: THREE.SRGBColorSpace,
+    wrapS: THREE.ClampToEdgeWrapping,
+    wrapT: THREE.ClampToEdgeWrapping
+  },
+  range_leaves:
+  {
+    path: '../textures/range/leaves.webp',
+    colorSpace: THREE.SRGBColorSpace,
+    wrapS: THREE.ClampToEdgeWrapping,
+    wrapT: THREE.ClampToEdgeWrapping
+  },
   bark_color:
   {
     path: '../textures/bark/Bark012_1K-JPG_Color.jpg',
-    wrapS: THREE.RepeatWrapping,
-    wrapT: THREE.RepeatWrapping
-  },
-  bark_normal:
-  {
-    path: '../textures/bark/Bark012_1K-JPG_NormalGL.jpg',
-    wrapS: THREE.RepeatWrapping,
-    wrapT: THREE.RepeatWrapping
-  },
-  bark_roughness:
-  {
-    path: '../textures/bark/Bark012_1K-JPG_Roughness.jpg',
+    colorSpace: THREE.SRGBColorSpace,
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping
   },
 
-  // Cloth textures (for wind flags)
-  cloth_color:
-  {
-    path: '../textures/cloth/Fabric030_1K-JPG_Color.jpg',
-    wrapS: THREE.RepeatWrapping,
-    wrapT: THREE.RepeatWrapping
-  },
-  cloth_normal:
-  {
-    path: '../textures/cloth/Fabric030_1K-JPG_NormalGL.jpg',
-    wrapS: THREE.RepeatWrapping,
-    wrapT: THREE.RepeatWrapping
-  },
-  cloth_roughness:
-  {
-    path: '../textures/cloth/Fabric030_1K-JPG_Roughness.jpg',
-    wrapS: THREE.RepeatWrapping,
-    wrapT: THREE.RepeatWrapping
-  },
-
-  // Concrete textures (for target pits)
+  // Concrete (target pits)
   concrete_color:
   {
     path: '../textures/concrete/Concrete012_1K-JPG_Color.jpg',
+    colorSpace: THREE.SRGBColorSpace,
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping
   },
@@ -105,26 +97,6 @@ const TEXTURE_MANIFEST = {
   concrete_roughness:
   {
     path: '../textures/concrete/Concrete012_1K-JPG_Roughness.jpg',
-    wrapS: THREE.RepeatWrapping,
-    wrapT: THREE.RepeatWrapping
-  },
-
-  // Rock textures
-  rock_color:
-  {
-    path: '../textures/rock/Rock030_256_Color.jpg',
-    wrapS: THREE.RepeatWrapping,
-    wrapT: THREE.RepeatWrapping
-  },
-  rock_normal:
-  {
-    path: '../textures/rock/Rock030_256_NormalGL.jpg',
-    wrapS: THREE.RepeatWrapping,
-    wrapT: THREE.RepeatWrapping
-  },
-  rock_roughness:
-  {
-    path: '../textures/rock/Rock030_256_Roughness.jpg',
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping
   }
@@ -163,6 +135,7 @@ export class TextureManager
             // Apply texture settings
             if (config.wrapS) texture.wrapS = config.wrapS;
             if (config.wrapT) texture.wrapT = config.wrapT;
+            if (config.colorSpace) texture.colorSpace = config.colorSpace;
 
             // Set anisotropy if renderer available
             if (renderer)

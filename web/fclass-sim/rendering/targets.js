@@ -1,6 +1,7 @@
 // targets.js - Target rendering and state for FClass simulator
 
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import ResourceManager from '../resources/manager.js';
 import
 {
@@ -8,6 +9,7 @@ import
 }
 from '../core/btk.js';
 import * as Range from '../core/range-constants.js';
+import { outdoors } from './light.js';
 
 const LOG_PREFIX_SCORING = '[Scoring]';
 const LOG_PREFIX_TARGET = '[Target]';
@@ -17,6 +19,7 @@ export class TargetRenderer
   // Default target configuration
   static TARGET_SIZE = Range.TARGET_SIZE; // yards - size of target frames
   static TARGET_GAP_ABOVE_PITS = Range.TARGET_GAP_ABOVE_PITS; // Gap between target bottom and pit top when raised
+  static NUMBER_BOARD_OFFSET = 11.5; // yards in front of the targets, part way up the berm
   static TARGET_MAX_HEIGHT = 0; // No additional height when raised
   static TARGET_HALF_MAST = -(TargetRenderer.TARGET_SIZE + TargetRenderer.TARGET_GAP_ABOVE_PITS) / 2;
   static TARGET_MIN_HEIGHT = -(TargetRenderer.TARGET_SIZE + TargetRenderer.TARGET_GAP_ABOVE_PITS);
@@ -33,7 +36,7 @@ export class TargetRenderer
     this.pitsDepth = config.pitsDepth;
     this.pitsOffset = config.pitsOffset;
     this.targetType = config.targetType; // Target type (e.g., "MR-1")
-    this.shadowsEnabled = config.shadowsEnabled ?? true;
+    this.uniforms = config.uniforms; // From EnvironmentRenderer, for cloud shade
 
     // Target configuration with defaults
     this.cfg = {
@@ -60,7 +63,7 @@ export class TargetRenderer
     this.postInstancedMesh = null; // Wooden carrier posts, 2 per frame
     this.postLength = 0;
     this.postOffsetX = 0;
-    this.numberBoxes = []; // Individual meshes since each has unique texture
+    this.numberBoards = null; // One mesh for all of them
 
     // Match-style animation state machine
     this.animationState = 'IDLE'; // IDLE, LOWERING, IN_PITS, RAISING
@@ -103,14 +106,15 @@ export class TargetRenderer
       this.postInstancedMesh = null;
     }
 
-    // Remove number boxes
-    for (const numberBox of this.numberBoxes)
+    // Remove number boards
+    if (this.numberBoards)
     {
-      this.scene.remove(numberBox);
-      numberBox.material.map.dispose();
-      numberBox.material.dispose();
+      this.scene.remove(this.numberBoards);
+      this.numberBoards.geometry.dispose();
+      this.numberBoards.material.map.dispose();
+      this.numberBoards.material.dispose();
+      this.numberBoards = null;
     }
-    this.numberBoxes = [];
 
     // Remove pits
     if (this.pits)
@@ -177,19 +181,21 @@ export class TargetRenderer
 
   createTargetTexture()
   {
-    // Create canvas - use 1024x1024 for high resolution
+    // Sharp enough for the smallest rings at the highest magnification
+    const size = 2048;
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d');
-    canvas.width = 1024;
-    canvas.height = 1024;
+    canvas.width = size;
+    canvas.height = size;
 
-    const centerX = 512;
-    const centerY = 512;
+    const centerX = size / 2;
+    const centerY = size / 2;
+    const lineWidth = size / 512;
 
     // The canvas spans the whole frame; the paper face is centered within it.
     // The frame is sized relative to the face (see createTargets), so the
     // pixels-per-yard scale depends on the frame, not a fixed 2-yard quad.
-    const pixelsPerYard = 1024 / this.cfg.targetSize;
+    const pixelsPerYard = size / this.cfg.targetSize;
 
     // Access BTK module
     const btk = getBTK();
@@ -199,13 +205,19 @@ export class TargetRenderer
     }
 
     // Fill entire canvas with the frame backer (cardboard) color
-    context.fillStyle = '#C7A368'; // Cardboard tan
-    context.fillRect(0, 0, 1024, 1024);
+    context.fillStyle = '#a58c6b'; // Cardboard
+    context.fillRect(0, 0, size, size);
+    // Faint corrugation, and darker battens round the edge
+    context.fillStyle = 'rgba(70, 45, 15, 0.05)';
+    for (let x = 0; x < size; x += 16) context.fillRect(x, 0, 7, size);
+    context.strokeStyle = 'rgba(60, 38, 14, 0.45)';
+    context.lineWidth = size * 0.03;
+    context.strokeRect(0, 0, size, size);
 
     // Draw the target paper centered on the frame. The face size comes from the
     // target definition (e.g. 35" MR-63 paper at 300 yd, full 72" LR face at 1000).
     const faceSizeYards = btk.Conversions.metersToYards(this.btkTarget.getFaceSize());
-    const facePixels = Math.min(faceSizeYards * pixelsPerYard, 1024);
+    const facePixels = Math.min(faceSizeYards * pixelsPerYard, size);
     context.fillStyle = '#F1DD9E'; // Light buff/tan
     context.fillRect(centerX - facePixels / 2, centerY - facePixels / 2, facePixels, facePixels);
 
@@ -258,7 +270,7 @@ export class TargetRenderer
     // "X" at center. Each digit sits in the middle of the band it labels;
     // digits in the black are white, those on the buff are dark. Each label is
     // shrunk to fit its band width so two-digit "10" doesn't spill over.
-    const baseFont = Math.max(7, Math.min(18, facePixels * 0.02));
+    const baseFont = Math.max(size / 146, Math.min(size / 57, facePixels * 0.02));
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     for (let v = 6; v <= 10; v++)
@@ -270,7 +282,7 @@ export class TargetRenderer
       // Fit the label inside ~70% of the band's radial width (≈0.6*font per
       // character) so it stays clear of the ring lines on both sides.
       const fitFont = (outer - inner) * 0.7 / (label.length * 0.6);
-      const fontPx = Math.max(6, Math.min(baseFont, fitFont));
+      const fontPx = Math.max(size / 171, Math.min(baseFont, fitFont));
       context.font = `bold ${fontPx}px Arial`;
       const inBlack = aimingBlackRing > 0 && v >= aimingBlackRing;
       context.fillStyle = inBlack ? '#ffffff' : '#1a1a1a';
@@ -278,38 +290,76 @@ export class TargetRenderer
       context.fillText(label, centerX + labelRadius, centerY);
     }
     // Center X, sized to sit inside the X-ring (always within the black)
-    const xFont = Math.max(6, Math.min(baseFont, (xRingRadius * 2) / 0.7));
+    const xFont = Math.max(size / 171, Math.min(baseFont, (xRingRadius * 2) / 0.7));
     context.font = `bold ${xFont}px Arial`;
     context.fillStyle = '#ffffff';
     context.fillText('X', centerX, centerY);
 
     const texture = new THREE.CanvasTexture(canvas);
-    texture.needsUpdate = true;
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 8;
     return texture;
   }
 
-  createNumberTexture(number)
+  /**
+   * Number boards on the berm below the targets, black on white and white on black by turns.
+   * They stand still, so a target's number shows while it is down in the pits.
+   */
+  createNumberBoards()
   {
-    // Create canvas for number texture
+    const cells = 8, // Across the texture
+      cell = 128; // pixels
     const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = cells * cell;
     const context = canvas.getContext('2d');
-    canvas.width = 256;
-    canvas.height = 256;
-
-    // Clear canvas with white background for number boxes
-    context.fillStyle = '#ffffff'; // White
-    context.fillRect(0, 0, 256, 256);
-
-    // Draw number on canvas
-    context.fillStyle = '#000000'; // Black text
-    context.font = 'bold 200px Arial';
+    context.fillStyle = '#6b5238'; // Legs use the last cell
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.font = 'bold 104px Arial';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
-    context.fillText(number.toString(), 128, 128);
 
-    // Create and return texture from canvas
+    const spacing = this.targetFrames.length > 1 ? this.targetFrames[1].xPos - this.targetFrames[0].xPos : Infinity;
+    const size = Math.min(1.2, spacing * 0.62);
+    const bottom = this.pitsHeight - 0.08 - size;
+    const parts = [];
+    const add = (width, height, x, y, cellX, cellY, flat) =>
+    {
+      const box = new THREE.BoxGeometry(width, height, 0.06);
+      const uv = box.attributes.uv;
+      for (let i = 0; i < uv.count; i++)
+      {
+        // Only the face toward the shooter shows the number
+        const front = !flat && i >= 16 && i < 20;
+        const u = front ? uv.getX(i) : 0.03,
+          v = front ? uv.getY(i) : 0.03;
+        uv.setXY(i, (cellX + u) / cells, 1 - (cellY + 1 - v) / cells);
+      }
+      box.translate(x, y, 0);
+      parts.push(box);
+    };
+    for (const { targetNumber, xPos } of this.targetFrames)
+    {
+      const index = targetNumber - 1;
+      const cellX = index % cells,
+        cellY = Math.floor(index / cells);
+      context.fillStyle = index % 2 ? '#1c1c1c' : '#f0eee6';
+      context.fillRect(cellX * cell, cellY * cell, cell, cell);
+      context.fillStyle = index % 2 ? '#f0eee6' : '#141414';
+      context.fillText(String(targetNumber), (cellX + 0.5) * cell, (cellY + 0.54) * cell, cell * 0.9);
+      add(size, size, xPos, bottom + size / 2, cellX, cellY, false);
+      for (const side of [-1, 1]) add(0.09, 1.2, xPos + side * size * 0.36, bottom - 0.5, cells - 1, cells - 1, true);
+    }
     const texture = new THREE.CanvasTexture(canvas);
-    return texture;
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    this.numberBoards = new THREE.Mesh(mergeGeometries(parts), outdoors(new THREE.MeshStandardMaterial(
+    {
+      map: texture,
+      roughness: 0.85
+    }), this.uniforms, { key: 'plain' }));
+    parts.forEach(part => part.dispose());
+    this.numberBoards.position.z = -(this.rangeDistance - TargetRenderer.NUMBER_BOARD_OFFSET);
+    this.scene.add(this.numberBoards);
   }
 
   createTargets()
@@ -361,23 +411,24 @@ export class TargetRenderer
     {
       texture.wrapS = THREE.RepeatWrapping;
       texture.wrapT = THREE.RepeatWrapping;
-      texture.repeat.set(this.rangeWidth / 5, this.pitsDepth / 5); // Repeat every 5 yards
+      texture.repeat.set(this.rangeWidth / 3, this.pitsDepth / 3); // Repeat every 3 yards
       texture.needsUpdate = true;
     });
 
-    const pitsMaterial = new THREE.MeshStandardMaterial(
+    const pitsMaterial = outdoors(new THREE.MeshStandardMaterial(
     {
       map: concreteColorClone,
       normalMap: concreteNormalClone,
       roughnessMap: concreteRoughnessClone,
-      roughness: 0.9,
-      metalness: 0.1
+      roughness: 0.95,
+      metalness: 0
+    }), this.uniforms,
+    {
+      key: 'pits',
+      surface: 'diffuseColor.rgb *= 0.55 + 0.5 * texture2D(uNoise, vec2(vPlace.x * 0.13, vPlace.y * 0.4)).r;'
     });
 
     this.pits = new THREE.Mesh(pitsGeometry, pitsMaterial);
-
-    this.pits.castShadow = this.shadowsEnabled;
-    this.pits.receiveShadow = this.shadowsEnabled;
 
     // Position pits in front of targets (closer to shooter)
     this.pits.position.set(0, this.pitsHeight / 2, -(this.rangeDistance - this.pitsOffset));
@@ -399,44 +450,36 @@ export class TargetRenderer
     this.targetGeometry = new THREE.BoxGeometry(targetSize, targetSize, 0.1);
 
     // Create instanced mesh for all target faces (they all share the same texture)
-    const targetMaterial = new THREE.MeshStandardMaterial(
+    const targetMaterial = outdoors(new THREE.MeshPhysicalMaterial(
     {
       map: this.targetTexture,
-      metalness: 0.3,
-      roughness: 0.4,
-      envMapIntensity: 0.8
-    });
+      color: 0xdedede,
+      roughness: 1,
+      specularIntensity: 0.2 // Flat paper, so that black stays black in the sun
+    }), this.uniforms, { key: 'plain' });
 
     this.targetInstancedMesh = new THREE.InstancedMesh(this.targetGeometry, targetMaterial, maxTargets);
-    this.targetInstancedMesh.castShadow = this.shadowsEnabled;
-    this.targetInstancedMesh.receiveShadow = this.shadowsEnabled;
     this.scene.add(this.targetInstancedMesh);
 
-    // Wooden carrier posts on each side of the frame. They run from the top of
-    // the number board (which they support) down past the frame into the pits,
-    // so neither the frame nor the sign above it floats. Offsets are relative
-    // to the frame center; bottoms reach ground level when the target is raised.
+    // Wooden carrier posts on each side of the frame, from just above it down
+    // into the pits. Offsets are relative to the frame center; bottoms reach
+    // ground level when the target is raised.
     const postWidth = 0.1; // yards (~3.5" lumber)
     this.postOffsetX = targetSize / 2 + postWidth / 2;
-    // Number board center sits targetSize + 0.2 above the frame center and is
-    // itself targetSize tall, so its top is one-and-a-half target heights up.
-    const signTopOffset = targetSize + 0.2 + targetSize / 2;
+    const postTopOffset = targetSize / 2 + 0.06;
     const postBottomOffset = -this.targetCenterHeight; // ground level when raised
-    this.postLength = signTopOffset - postBottomOffset;
-    this.postCenterOffset = (signTopOffset + postBottomOffset) / 2;
+    this.postLength = postTopOffset - postBottomOffset;
+    this.postCenterOffset = (postTopOffset + postBottomOffset) / 2;
     const postGeometry = new THREE.BoxGeometry(postWidth, this.postLength, 0.1);
-    const postMaterial = new THREE.MeshStandardMaterial(
+    const postMaterial = outdoors(new THREE.MeshStandardMaterial(
     {
       color: 0x8a6a45, // Weathered lumber
-      roughness: 0.9,
-      metalness: 0.0
-    });
+      roughness: 0.9
+    }), this.uniforms, { key: 'plain' });
     this.postInstancedMesh = new THREE.InstancedMesh(postGeometry, postMaterial, maxTargets * 2);
-    this.postInstancedMesh.castShadow = this.shadowsEnabled;
-    this.postInstancedMesh.receiveShadow = this.shadowsEnabled;
     this.scene.add(this.postInstancedMesh);
 
-    // Set up target instances and create individual number boxes
+    // Set up target instances
     const matrix = new THREE.Matrix4();
     for (let i = 0; i < maxTargets; i++)
     {
@@ -451,22 +494,6 @@ export class TargetRenderer
       );
       this.targetInstancedMesh.setMatrixAt(i, matrix);
 
-      // Create number box (individual mesh since each has unique texture)
-      const numberTexture = this.createNumberTexture(targetNumber);
-      const numberMaterial = new THREE.MeshStandardMaterial(
-      {
-        map: numberTexture,
-        transparent: true
-      });
-      const numberBox = new THREE.Mesh(this.targetGeometry, numberMaterial);
-      numberBox.castShadow = this.shadowsEnabled;
-      numberBox.receiveShadow = this.shadowsEnabled;
-      numberBox.position.set(xPos, this.targetCenterHeight + targetSize + 0.2, -this.rangeDistance);
-      numberBox.matrixAutoUpdate = false;
-      numberBox.updateMatrix();
-      this.scene.add(numberBox);
-      this.numberBoxes.push(numberBox);
-
       // Store target frame data (no individual mesh, just instance data)
       this.targetFrames.push(
       {
@@ -474,7 +501,6 @@ export class TargetRenderer
         xPos: xPos,
         baseHeight: this.targetCenterHeight,
         targetNumber: targetNumber,
-        numberBox: numberBox,
         currentHeight: 0,
         targetHeightGoal: 0,
         animating: false
@@ -492,6 +518,7 @@ export class TargetRenderer
 
     this.targetInstancedMesh.instanceMatrix.needsUpdate = true;
     this.postInstancedMesh.instanceMatrix.needsUpdate = true;
+    this.createNumberBoards();
 
     // Set center target as user target
     let centerTargetIndex = 0;
@@ -523,6 +550,22 @@ export class TargetRenderer
     this.postInstancedMesh.setMatrixAt(targetFrame.instanceId * 2, matrix);
     matrix.makeTranslation(targetFrame.xPos + this.postOffsetX, centerY, -this.rangeDistance);
     this.postInstancedMesh.setMatrixAt(targetFrame.instanceId * 2 + 1, matrix);
+  }
+
+  /**
+   * Show the shooter's target all the way up and without its markers, wherever the crew has it.
+   * Only while the clock stands still: the next updateAnimations() puts it back.
+   */
+  showRaised(raised)
+  {
+    const frame = this.userTarget;
+    const height = raised ? this.cfg.targetMaxHeight : frame.currentHeight;
+    this.targetInstancedMesh.setMatrixAt(frame.instanceId, new THREE.Matrix4().makeTranslation(frame.xPos, frame.baseHeight + height, -this.rangeDistance));
+    this.updatePostMatrices({ ...frame, currentHeight: height });
+    this.targetInstancedMesh.instanceMatrix.needsUpdate = true;
+    this.postInstancedMesh.instanceMatrix.needsUpdate = true;
+    for (const marker of [this.lastShotMarker, ...this.scoringDiscs])
+      if (marker) marker.visible = !raised;
   }
 
   getTargetCenter(targetNumber)
@@ -640,52 +683,6 @@ export class TargetRenderer
     target.animating = true;
   }
 
-  markShot(relativeX, relativeY, rangeDistance)
-  {
-    // Remove any existing last shot marker
-    if (this.lastShotMarker)
-    {
-      this.scene.remove(this.lastShotMarker);
-      this.lastShotMarker.geometry.dispose();
-      this.lastShotMarker.material.dispose();
-      this.lastShotMarker = null;
-    }
-
-    // Calculate spotter diameter (0.25 MOA at range distance)
-    const spotterDiameterYards = rangeDistance * 0.25 / 3438;
-    const spotterRadiusYards = spotterDiameterYards / 2;
-
-    const markerGeometry = new THREE.SphereGeometry(spotterRadiusYards, 8, 8);
-    const markerMaterial = new THREE.MeshStandardMaterial(
-    {
-      color: new THREE.Color(1.0, 0.35, 0.0),
-      emissive: new THREE.Color(1.0, 0.0, 0.0),
-      emissiveIntensity: 0.8,
-      toneMapped: false
-    });
-
-    this.lastShotMarker = new THREE.Mesh(markerGeometry, markerMaterial);
-    this.lastShotMarker.castShadow = this.shadowsEnabled;
-    this.lastShotMarker.receiveShadow = this.shadowsEnabled;
-
-    // Get user target center
-    const targetCenter = this.getUserTargetCenter();
-    if (!targetCenter)
-    {
-      console.warn('Cannot mark shot: no user target');
-      return;
-    }
-
-    // Position at target center with relative offset
-    this.lastShotMarker.position.set(
-      targetCenter.x + relativeX,
-      targetCenter.y + relativeY,
-      targetCenter.z + 0.15 // Slightly in front of target
-    );
-
-    this.scene.add(this.lastShotMarker);
-  }
-
   /**
    * Update target animations
    * @param {number} deltaTime - Time since last frame in seconds
@@ -780,8 +777,6 @@ export class TargetRenderer
                 });
 
                 this.lastShotMarker = new THREE.Mesh(markerGeometry, markerMaterial);
-                this.lastShotMarker.castShadow = this.shadowsEnabled;
-                this.lastShotMarker.receiveShadow = this.shadowsEnabled;
                 this.scene.add(this.lastShotMarker);
                 // Position will be updated in updateSpotterPosition()
               }
@@ -836,12 +831,6 @@ export class TargetRenderer
       this.targetInstancedMesh.setMatrixAt(targetFrame.instanceId, matrix);
       this.updatePostMatrices(targetFrame);
 
-      // Update number box position
-      if (targetFrame.numberBox)
-      {
-        targetFrame.numberBox.position.y = targetFrame.baseHeight + this.cfg.targetSize + 0.2 + targetFrame.currentHeight;
-        targetFrame.numberBox.updateMatrix();
-      }
 
       // Update scoring disc positions to follow target
       for (const disc of this.scoringDiscs)
@@ -929,12 +918,6 @@ export class TargetRenderer
         this.targetInstancedMesh.setMatrixAt(targetFrame.instanceId, matrix);
         this.updatePostMatrices(targetFrame);
 
-        // Update number box position
-        if (targetFrame.numberBox)
-        {
-          targetFrame.numberBox.position.y = targetFrame.baseHeight + this.cfg.targetSize + 0.2 + targetFrame.currentHeight;
-          targetFrame.numberBox.updateMatrix();
-        }
       }
     }
 
@@ -944,58 +927,6 @@ export class TargetRenderer
   }
 
   // ===== SHOT MARKERS =====
-
-  /**
-   * Mark the last shot on the target with a red glowing marker
-   */
-  markLastShot(relativeX, relativeY, distance)
-  {
-    if (!this.userTarget) return;
-
-    // Remove previous marker if it exists
-    if (this.lastShotMarker)
-    {
-      this.scene.remove(this.lastShotMarker);
-      this.lastShotMarker.geometry.dispose();
-      this.lastShotMarker.material.dispose();
-      this.lastShotMarker = null;
-    }
-
-    // Calculate spotter diameter (0.25 MOA at range distance)
-    const spotterDiameterYards = distance * 0.25 / 3438;
-    const spotterRadiusYards = spotterDiameterYards / 2;
-
-    // Create glowing red marker
-    const markerGeometry = new THREE.SphereGeometry(spotterRadiusYards, 8, 8);
-    const markerMaterial = new THREE.MeshStandardMaterial(
-    {
-      color: new THREE.Color(1.0, 0.35, 0.0),
-      emissive: new THREE.Color(1.0, 0.0, 0.0),
-      emissiveIntensity: 0.8,
-      toneMapped: false
-    });
-
-    this.lastShotMarker = new THREE.Mesh(markerGeometry, markerMaterial);
-    this.lastShotMarker.castShadow = this.shadowsEnabled;
-    this.lastShotMarker.receiveShadow = this.shadowsEnabled;
-
-    // Get user target center
-    const targetCenter = this.getUserTargetCenter();
-    if (!targetCenter)
-    {
-      console.warn('Cannot mark shot: no user target');
-      return;
-    }
-
-    // Position at target center with relative offset
-    this.lastShotMarker.position.set(
-      targetCenter.x + relativeX,
-      targetCenter.y + relativeY,
-      targetCenter.z + 0.15 // Slightly in front of target
-    );
-
-    this.scene.add(this.lastShotMarker);
-  }
 
   /**
    * Clear the last shot marker
@@ -1104,8 +1035,11 @@ export class TargetRenderer
     // Create shared material (bright orange, MeshBasicMaterial is unlit so always visible)
     this.discMaterial = new THREE.MeshBasicMaterial(
     {
-      color: 0xFF8C00, // Bright orange
+      color: new THREE.Color(1.5, 0.16, 0), // Fluorescent orange, to stand out from the cardboard
       toneMapped: false,
+      polygonOffset: true, // A disc is very close to the frame it hangs on
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4,
       side: THREE.DoubleSide // Visible from both sides
     });
 

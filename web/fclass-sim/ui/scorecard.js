@@ -29,6 +29,8 @@ export class Scorecard
     // a data-shot-key index into this array; clicking one opens the detail view.
     this.shotDiags = [];
     this.detailOverlay = null;
+    this.detailEntry = null;
+    this.onAnalyze = null; // Called with (diag, label) to look at a shot on the range itself
     this.detailClickHandler = null;
     this.cellClickHandler = null;
   }
@@ -84,6 +86,10 @@ export class Scorecard
       if (e.target === this.detailOverlay || e.target.closest('.shot-detail-close'))
       {
         this.hideShotDetail();
+      }
+      else if (e.target.closest('.shot-detail-analyze'))
+      {
+        this.onAnalyze(this.detailEntry.diag, this.detailEntry.label);
       }
     };
     this.detailOverlay.addEventListener('click', this.detailClickHandler);
@@ -396,6 +402,7 @@ export class Scorecard
     html += `<div class="shot-detail-header">`;
     html += `<span class="shot-detail-title">${Scorecard.esc(entry.label)}</span>`;
     html += `<span class="shot-detail-score">${scoreText}</span>`;
+    if (this.onAnalyze && diag.recordId !== undefined) html += `<button class="shot-detail-analyze">See it on the range</button>`;
     html += `<button class="shot-detail-close" title="Back to scorecard">&times;</button>`;
     html += `</div>`;
 
@@ -408,6 +415,7 @@ export class Scorecard
 
     html += `</div>`;
 
+    this.detailEntry = entry;
     this.detailOverlay.innerHTML = html;
     this.detailOverlay.style.display = 'flex';
   }
@@ -654,8 +662,8 @@ export class Scorecard
   }
 
   /**
-   * Text stats block: dial, aim hold, the realized impact offset, and the
-   * muzzle/impact velocities for this shot.
+   * Text stats block: dial, aim hold, what the rifle and the wind added to it,
+   * the realized impact offset, and the muzzle/impact velocities for this shot.
    */
   renderShotStats(diag)
   {
@@ -684,6 +692,10 @@ export class Scorecard
     const rows = [
       ['Scope dial', `${fmt(Math.abs(dial.v), 2)} MOA ${vDir} / ${fmt(Math.abs(dial.h), 2)} MOA ${hDir}`],
       ['Aim + dial', offsetMoa(aim.x, aim.y)],
+      ...(diag.windOffset ? [
+        ['Rifle + load', offsetMoa(diag.rifleOffset.x, diag.rifleOffset.y)],
+        ['Wind', offsetMoa(diag.windOffset.x, diag.windOffset.y)]
+      ] : []),
       ['Impact', offsetMoa(impact.x, impact.y)],
       ['Muzzle velocity', fps(diag.mvFps)],
       ['Impact velocity', fps(diag.impactVelocityFps)]

@@ -1,7 +1,5 @@
 // graphics-presets.js - Graphics quality presets for F-Class simulator
 
-import * as THREE from 'three';
-
 export const GraphicsPresets = {
   /**
    * Get graphics preset configuration by name
@@ -10,79 +8,48 @@ export const GraphicsPresets = {
    */
   getPreset(name)
   {
-    const normalizedName = name.toLowerCase();
-
-    switch (normalizedName)
-    {
-      case 'high':
-        return GraphicsPresets.HIGH;
-      case 'medium':
-        return GraphicsPresets.MEDIUM;
-      case 'low':
-        return GraphicsPresets.LOW;
-      default:
-        console.warn(`Unknown graphics preset: ${name}, defaulting to Medium`);
-        return GraphicsPresets.MEDIUM;
-    }
+    const preset = GraphicsPresets[String(name).toUpperCase()];
+    if (preset && typeof preset === 'object') return preset;
+    console.warn(`Unknown graphics preset: ${name}, defaulting to Medium`);
+    return GraphicsPresets.MEDIUM;
   },
 
   HIGH:
   {
-    shadowsEnabled: true,
-    shadowMapSize:
-    {
-      width: 4096,
-      height: 8192
-    },
-    shadowType: THREE.VSMShadowMap,
-    shadowRadius: 3,
     msaaSamples: 4,
-    antialiasing: true,
-    pixelRatio: 2,
-    cloudCount: 80,
-    treeCountSides: 200,
-    treeCountBehind: 100,
-    mountainCount: 20,
-    flagSegments: 30
+    pixelRatio: 2, // Most screen pixels drawn per CSS pixel, each way
+    scopeScale: 2, // Pixels drawn per CSS pixel in the scopes, so small rings stay sharp
+    fineSky: true, // Clouds shaded from the side the sun is on
+    fineCloth: true, // Flags and socks with a smooth surface
+    groundStep: 1, // Draw every so many rows and columns of the ground
+    treeDetail: 1, // Share of branches
+    grass: 1, // Density, 0 for none
+    brush: 1
   },
 
   MEDIUM:
   {
-    shadowsEnabled: true,
-    shadowMapSize:
-    {
-      width: 2048,
-      height: 4096
-    },
-    shadowType: THREE.PCFSoftShadowMap,
-    shadowRadius: 3,
     msaaSamples: 4,
-    antialiasing: true,
-    pixelRatio: 2,
-    cloudCount: 60,
-    treeCountSides: 160,
-    treeCountBehind: 80,
-    mountainCount: 16,
-    flagSegments: 20
+    pixelRatio: 1.5,
+    scopeScale: 1.5,
+    fineSky: false,
+    fineCloth: true,
+    groundStep: 1,
+    treeDetail: 0.7,
+    grass: 0.5,
+    brush: 0.6
   },
 
   LOW:
   {
-    shadowsEnabled: false,
-    shadowMapSize:
-    {
-      width: 1024,
-      height: 2048
-    }, // Not used when disabled, but defined for consistency
-    shadowType: THREE.BasicShadowMap, // Not used when disabled
-    shadowRadius: 1, // Not used when disabled
     msaaSamples: 0,
-    antialiasing: false,
     pixelRatio: 1,
-    cloudCount: 10,
-    treeCountSides: 40,
-    treeCountBehind: 20,
-    mountainCount: 8,
-    flagSegments: 10
+    scopeScale: 1,
+    fineSky: false,
+    fineCloth: false,
+    groundStep: 2,
+    treeDetail: 0.35,
+    grass: 0,
+    brush: 0
   }
 };

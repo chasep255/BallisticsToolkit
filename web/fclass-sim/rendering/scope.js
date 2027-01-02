@@ -19,6 +19,7 @@ import
   VirtualCoordinates as VC
 }
 from '../core/virtual-coords.js';
+import { finishPicture } from './light.js';
 
 /**
  * Reticle color choices. Values are raw framebuffer RGB (0..1): the reticle is
@@ -58,7 +59,8 @@ export class Scope
     this.focalPlane = config.focalPlane || 'SFP'; // 'FFP' or 'SFP'
     this.reticleColor = isReticleColor(config.reticleColor) ? config.reticleColor : DEFAULT_RETICLE_COLOR;
     this.maxDialMOA = config.maxDialMOA || 10; // Maximum dial adjustment in MOA (±10 MOA default)
-    this.msaaSamples = config.msaaSamples ?? 4;
+    this.quality = config.quality; // A preset from graphics-presets.js
+    this.environment = config.environment;
 
     // FOV limits
     this.minFOV = config.minFOV;
@@ -104,7 +106,7 @@ export class Scope
     // Calculate render target size in pixels based on canvas dimensions
     // Use canvas height to determine pixel density
     const pixelsPerVirtualUnit = this.canvasHeight / VC.HEIGHT;
-    const renderSize = Math.floor(this.scopeSizeVirtual * pixelsPerVirtualUnit);
+    const renderSize = Math.floor(this.scopeSizeVirtual * pixelsPerVirtualUnit * this.quality.scopeScale);
 
     // Position in virtual coordinates based on config
     if (config.position === 'bottom-left')
@@ -131,32 +133,33 @@ export class Scope
     }
 
     // Mirage strength multiplier (0 = disabled). When disabled, render() skips
-    // the mirage pass entirely and draws the scene straight to the final target.
+    // the mirage pass entirely and shows the scene as it is.
     this.mirageIntensity = config.mirageIntensity ?? 1.0;
     this.mirageEnabled = this.mirageIntensity > 0;
-
-    // Create mirage effect and intermediate render target
     this.mirageEffect = new MirageEffect(this.renderer, this.mirageIntensity);
-    this.mirageTarget = new THREE.WebGLRenderTarget(renderSize, renderSize,
-    {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      samples: this.msaaSamples
-    });
   }
 
   /**
-   * Create WebGL render target for this scope
+   * Create WebGL render targets for this scope: the scene as it is, and as seen through mirage.
+   * Half float keeps the light linear and unclipped until finishPicture() sets the exposure.
    */
   createRenderTarget(size)
   {
-    this.renderTarget = new THREE.WebGLRenderTarget(size, size,
-    {
+    const options = {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
-      samples: this.msaaSamples
+      type: THREE.HalfFloatType
+    };
+    this.sceneTarget = new THREE.WebGLRenderTarget(size, size,
+    {
+      ...options,
+      samples: this.quality.msaaSamples
+    });
+    this.mirageTarget = new THREE.WebGLRenderTarget(size, size,
+    {
+      ...options,
+      depthBuffer: false
     });
   }
 
@@ -165,7 +168,7 @@ export class Scope
    */
   createCamera(cameraPosition)
   {
-    this.camera = new THREE.PerspectiveCamera(this.currentFOV, 1.0, 0.5, 2500);
+    this.camera = new THREE.PerspectiveCamera(this.currentFOV, 1.0, 1, 12000);
     this.camera.position.set(cameraPosition.x, cameraPosition.y, cameraPosition.z);
     this.camera.up.set(0, 1, 0);
     this.updateCamera();
@@ -213,15 +216,15 @@ export class Scope
 
     // Create scope view mesh using virtual coordinates
     const geometry = new THREE.PlaneGeometry(size, size);
-    const material = new THREE.MeshBasicMaterial(
+    const material = finishPicture(new THREE.MeshBasicMaterial(
     {
-      map: this.renderTarget.texture,
+      map: this.sceneTarget.texture,
       alphaMap: this.maskTexture,
       transparent: true,
       depthTest: false,
       depthWrite: false,
       toneMapped: false
-    });
+    }), true);
 
     this.viewMesh = new THREE.Mesh(geometry, material);
     // Position already in virtual coordinates (centered on scope)
@@ -548,9 +551,7 @@ export class Scope
    */
   updateCamera()
   {
-    // Update FOV
     this.camera.fov = this.currentFOV;
-    this.camera.updateProjectionMatrix();
 
     // Update reticle shader uniforms
     if (this.crosshairMesh?.material?.uniforms)
@@ -568,6 +569,12 @@ export class Scope
     const lookZ = this.lookAtBase.z;
 
     this.camera.lookAt(lookX, lookY, lookZ);
+
+    // Nothing in the picture is nearer than the grass at its lower edge. Starting there leaves
+    // the depth buffer enough precision at the targets.
+    const down = THREE.MathUtils.degToRad(this.currentFOV) * 0.75 - Math.atan2(lookY - this.camera.position.y, this.camera.position.z - lookZ);
+    this.camera.near = THREE.MathUtils.clamp(0.7 / Math.max(down, 0.01), 0.5, 40);
+    this.camera.updateProjectionMatrix();
   }
 
   /**
@@ -1041,43 +1048,28 @@ export class Scope
     const scopeName = this.reticle ? 'rifle' : 'spotting';
     const useMirage = this.mirageEnabled && windGenerator;
 
-    if (useMirage)
+    this.environment.prepareView(scopeName, this.camera);
+    this.renderer.setRenderTarget(this.sceneTarget);
+    this.renderer.clear();
+    if (this.renderStats)
     {
-      // Step 1: render scene to the intermediate mirage target.
-      this.renderer.setRenderTarget(this.mirageTarget);
-      this.renderer.clear();
-      if (this.renderStats)
-      {
-        this.renderStats.render(this.renderer, this.scene, this.camera, `Scope.${scopeName}`);
-      }
-      else
-      {
-        this.renderer.render(this.scene, this.camera);
-      }
-
-      // Step 2: apply mirage from the intermediate target to the final target.
-      // Pass the center-ray elevation so the shimmer fades out as the sight
-      // tilts up off the deck (no mirage in the open sky above the mountains).
-      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-      const viewPitch = Math.asin(Math.max(-1, Math.min(1, fwd.y)));
-      this.mirageEffect.update(this.currentFOV, windGenerator, intersection, viewPitch);
-      this.mirageEffect.apply(this.mirageTarget.texture, this.renderTarget);
+      this.renderStats.render(this.renderer, this.scene, this.camera, `Scope.${scopeName}`);
     }
     else
     {
-      // Mirage off (preset "None") or no wind field: render the scene straight
-      // to the final target, skipping the mirage pass entirely.
-      this.renderer.setRenderTarget(this.renderTarget);
-      this.renderer.clear();
-      if (this.renderStats)
-      {
-        this.renderStats.render(this.renderer, this.scene, this.camera, `Scope.${scopeName}`);
-      }
-      else
-      {
-        this.renderer.render(this.scene, this.camera);
-      }
+      this.renderer.render(this.scene, this.camera);
     }
+
+    if (useMirage)
+    {
+      // Pass the center-ray elevation so the shimmer fades out as the sight
+      // tilts up off the deck (no mirage in the open sky above the hills).
+      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+      const viewPitch = Math.asin(Math.max(-1, Math.min(1, fwd.y)));
+      this.mirageEffect.update(this.currentFOV, windGenerator, intersection, viewPitch);
+      this.mirageEffect.apply(this.sceneTarget.texture, this.mirageTarget);
+    }
+    this.viewMesh.material.map = (useMirage ? this.mirageTarget : this.sceneTarget).texture;
 
     this.renderer.setRenderTarget(null);
   }
@@ -1251,23 +1243,17 @@ export class Scope
       this.maskTexture = null;
     }
 
-    // Dispose render target (this also disposes the texture)
-    if (this.renderTarget)
-    {
-      this.renderTarget.dispose();
-      this.renderTarget = null;
-    }
+    // Dispose render targets (this also disposes the textures)
+    this.sceneTarget?.dispose();
+    this.sceneTarget = null;
+    this.mirageTarget?.dispose();
+    this.mirageTarget = null;
 
-    // Dispose mirage effect and target
+    // Dispose mirage effect
     if (this.mirageEffect)
     {
       this.mirageEffect.dispose();
       this.mirageEffect = null;
-    }
-    if (this.mirageTarget)
-    {
-      this.mirageTarget.dispose();
-      this.mirageTarget = null;
     }
 
     // Null out camera reference (not owned by us, don't dispose)

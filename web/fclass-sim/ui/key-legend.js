@@ -27,6 +27,12 @@ export const KEY_LEGEND_HTML = `
           <kbd>Back</kbd>/<kbd>View</kbd> Wind HUD
         </div>`;
 
+/** Only for the host page: the viewer has no shot analysis. */
+export const ANALYSIS_LEGEND_HTML = `
+        <div class="quick-keys-section">
+          <strong>Analyze last shot:</strong> <kbd>V</kbd>
+        </div>`;
+
 /** Simulation disclaimer, shown under the legend on the host and the viewer. */
 export const SIM_DISCLAIMER_HTML = `
         <div class="quick-keys-disclaimer">

@@ -28,7 +28,6 @@ export class BallisticsEngine
 
     // Ballistic parameters
     this.distance = config.distance;
-    this.shadowsEnabled = config.shadowsEnabled ?? true;
     this.showBulletTrace = config.showBulletTrace ?? true;
 
     // Headless solver owns the WASM objects and the shot math
@@ -211,8 +210,6 @@ export class BallisticsEngine
     if (!this.bulletMesh)
     {
       this.bulletMesh = new THREE.Mesh(this.bulletGeometry, this.bulletMaterial);
-      this.bulletMesh.castShadow = this.shadowsEnabled;
-      this.bulletMesh.receiveShadow = false;
       this.scene.add(this.bulletMesh);
     }
 
@@ -332,6 +329,14 @@ export class BallisticsEngine
     }
 
     return false; // Animation still running
+  }
+
+  /** Hide a bullet in flight, and bring it back */
+  showBullet(shown)
+  {
+    const flying = shown && this.isBulletAnimating();
+    if (this.bulletMesh) this.bulletMesh.visible = flying;
+    if (this.bulletGlowSprite) this.bulletGlowSprite.visible = flying && this.showBulletTrace;
   }
 
   /**

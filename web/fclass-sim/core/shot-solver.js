@@ -21,6 +21,7 @@ from './btk.js';
 import { clippedNormalVariation } from '../../random.js';
 
 const LOG_PREFIX_SOLVER = '[ShotSolver]';
+const PATH_STEP = 12.5; // yards between the points of a recorded path
 
 export class ShotSolver
 {
@@ -43,6 +44,8 @@ export class ShotSolver
     this.bullet = null;
     this.zeroedBullet = null;
     this.lastTrajectory = null; // owned by ballisticSimulator, never deleted
+    this.lastStillPath = []; // The last bullet flown again in still air
+    this.speedOfSound = 0; // fps
 
     // Bullet parameters
     this.nominalMV = 0;
@@ -114,6 +117,7 @@ export class ShotSolver
       this.ballisticSimulator = new btk.BallisticsSimulator();
       this.ballisticSimulator.setInitialBullet(this.bullet);
       this.ballisticSimulator.setAtmosphere(atmosphere);
+      this.speedOfSound = btk.Conversions.mpsToFps(atmosphere.getSpeedOfSound());
 
       // Dispose atmosphere immediately after use
       atmosphere.delete();
@@ -215,6 +219,7 @@ export class ShotSolver
     // skipped past (the happy path still deletes each inline, then nulls it).
     let zeroVelBtk = null;
     let variedVel = null;
+    let stillAir = null;
     let bulletStartPos = null;
     let variedBullet = null;
     let pointAtTarget = null;
@@ -312,6 +317,17 @@ export class ShotSolver
       bulletStartPos.delete();
       bulletStartPos = null;
 
+      // First through still air: what is left of the miss is the rifle's and the load's
+      const range_m = btk.Conversions.yardsToMeters(this.distance);
+      stillAir = new btk.Vector3D(0, 0, 0);
+      this.ballisticSimulator.setWind(stillAir);
+      stillAir.delete();
+      stillAir = null;
+      this.ballisticSimulator.setInitialBullet(variedBullet);
+      this.ballisticSimulator.resetToInitial();
+      this.ballisticSimulator.simulate(range_m, dt, 5.0);
+      this.lastStillPath = this.samplePath(this.ballisticSimulator.getTrajectory());
+
       // Reset simulator with varied bullet
       this.ballisticSimulator.setInitialBullet(variedBullet);
       this.ballisticSimulator.resetToInitial();
@@ -321,7 +337,6 @@ export class ShotSolver
       variedBullet = null;
 
       // Simulate with wind generator (trajectory is owned by simulator)
-      const range_m = btk.Conversions.yardsToMeters(this.distance);
       this.ballisticSimulator.simulateWithWind(range_m, dt, 5.0, this.windGenerator);
       this.lastTrajectory = this.ballisticSimulator.getTrajectory();
       pointAtTarget = this.lastTrajectory.atDistance(range_m); // distance in meters
@@ -385,6 +400,7 @@ export class ShotSolver
       if (pointAtTarget) pointAtTarget.delete();
       if (variedBullet) variedBullet.delete();
       if (variedVel) variedVel.delete();
+      if (stillAir) stillAir.delete();
       if (bulletStartPos) bulletStartPos.delete();
       if (zeroVelBtk) zeroVelBtk.delete();
     }
@@ -575,6 +591,32 @@ export class ShotSolver
   getLastTrajectory()
   {
     return this.lastTrajectory;
+  }
+
+  /**
+   * Points along a trajectory, evenly spaced and ending exactly at the target.
+   * @returns {Array<{t:number, x:number, y:number, z:number, v:number}>} seconds, yards, fps
+   */
+  samplePath(trajectory)
+  {
+    const btk = getBTK();
+    const path = [];
+    const count = Math.ceil(this.distance / PATH_STEP);
+    for (let i = 0; i <= count; i++)
+    {
+      const point = trajectory.atDistance(btk.Conversions.yardsToMeters(Math.min(i * PATH_STEP, this.distance)));
+      if (!point) break;
+      const state = point.getState(),
+        position = state.getPosition(),
+        velocity = state.getVelocity();
+      const v = btkToThreeJsVelocity(velocity);
+      path.push({ t: point.getTime(), ...btkToThreeJsPosition(position), v: Math.hypot(v.x, v.y, v.z) });
+      velocity.delete();
+      position.delete();
+      state.delete();
+      point.delete();
+    }
+    return path;
   }
 
   dispose()
